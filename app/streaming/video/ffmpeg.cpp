@@ -3022,7 +3022,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // Queue the frame for rendering (or render now if pacer is disabled)
                     if (dropCorruptFrame) {
                         av_frame_free(&frame);
-                        LiRequestIdrFrame();
+                        LiRequestIdrFrameWithReason("corrupt picture after a loss (kept the last frame)");
                     }
                     else if (vrrActive) {
                         PacedFrame pacedFrame(frame,
@@ -3092,7 +3092,9 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                     // Just in case the error resulted in the loss of the frame,
                     // request an IDR frame to reset our decoder state.
-                    LiRequestIdrFrame();
+                    char reason[96];
+                    snprintf(reason, sizeof(reason), "avcodec_receive_frame() error %d", err);
+                    LiRequestIdrFrameWithReason(reason);
                 }
             } while (err == AVERROR(EAGAIN) && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
 

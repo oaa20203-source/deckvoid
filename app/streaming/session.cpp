@@ -2838,7 +2838,7 @@ void Session::exec()
 
             // Request an IDR frame to complete the reset
             if (!m_FirstDecoderForStream || !(m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER)) {
-                LiRequestIdrFrame();
+                LiRequestIdrFrameWithReason(m_FirstDecoderForStream ? "first decoder (push renderer)" : "decoder re-created");
             }
 
             // Set HDR mode. We may miss the callback if we're in the middle
