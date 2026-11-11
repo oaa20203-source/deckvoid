@@ -101,6 +101,10 @@ private:
     int m_MaxVideoFps;
     // Frame pacing is off: keep only the newest frame waiting to render
     bool m_LatestFrameOnly = false;
+    uint64_t m_LastEnqueueUs = 0;   // stale-frame accounting after a delivery hole
+    uint64_t m_HoleEndUs = 0;
+    unsigned m_LastHoleMs = 0;
+    int m_DroppedAfterHole = 0;
     int m_DisplayFps;
     int m_RendererAttributes;
     PacerTelemetry m_Telemetry;

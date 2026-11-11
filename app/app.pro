@@ -237,6 +237,7 @@ SOURCES += \
 
 HEADERS += \
     settings/deviceprofile.h \
+    streaming/rtpspread.h \
     streaming/bitrateadapter.h \
     streaming/streamgaplog.h \
     streaming/bitratepolicy.h \

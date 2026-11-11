@@ -3228,6 +3228,21 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
     m_VideoGapLog.note(du->receiveTimeUs, (uint32_t)du->frameNumber);
 
+    // Compare with the host's "Video RTP stamp spread" line (host R17 item 4)
+    m_RtpSpread.add(du->rtpTimestamp, du->frameNumber);
+    {
+        const uint64_t nowUs = LiGetMicroseconds();
+        if (m_RtpSpreadNextLogUs == 0) {
+            m_RtpSpreadNextLogUs = nowUs + 10000000;
+        }
+        else if (nowUs >= m_RtpSpreadNextLogUs) {
+            m_RtpSpreadNextLogUs = nowUs + 10000000;
+            char line[256];
+            m_RtpSpread.takeLine(line, sizeof(line));
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "%s", line);
+        }
+    }
+
     // For the first 10 s, log once a second how many frames are waiting, to show
     // whether the stream starts behind (a backlog that never drains)
     {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "streaming/rtpspread.h"
 #include "streaming/streamgaplog.h"
 #include <atomic>
 #include <functional>
@@ -156,6 +157,8 @@ private:
     int m_BrightnessChecksLeft = 0;
     // The frames queued before the decoder existed are dropped once per decoder
     bool m_StartupBacklogFlushed = false;
+    RtpSpread m_RtpSpread;            // receive-side stamp spread, logged every 10 s
+    uint64_t m_RtpSpreadNextLogUs = 0;
     // Diagnostics: watch every decoded picture for black (Mac/software frames).
     // Off unless DECKVOID_BLACK_DETECT=1, because it reads each picture back.
     bool m_BlackDetect = qgetenv("DECKVOID_BLACK_DETECT") == "1";

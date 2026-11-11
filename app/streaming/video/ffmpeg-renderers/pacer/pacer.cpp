@@ -209,6 +209,23 @@ int Pacer::renderThread(void* context)
 
 void Pacer::enqueueFrameForRenderingAndUnlock(AVFrame *frame)
 {
+    // Host R17 item 2: after a hole, play only the newest frame, not the backlog.
+    // Count what is dropped in the 100 ms after a hole of over 20 ms and log it.
+    const uint64_t nowUs = LiGetMicroseconds();
+    if (m_LastEnqueueUs != 0 && nowUs - m_LastEnqueueUs > 20000) {
+        if (m_DroppedAfterHole > 0) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Presenter: skipped %d stale frames after a %u ms hole",
+                        m_DroppedAfterHole, m_LastHoleMs);
+        }
+        m_LastHoleMs = (unsigned)((nowUs - m_LastEnqueueUs) / 1000);
+        m_HoleEndUs = nowUs;
+        m_DroppedAfterHole = 0;
+    }
+    m_LastEnqueueUs = nowUs;
+    const bool afterHole = m_HoleEndUs != 0 && nowUs - m_HoleEndUs < 100000;
+    if (afterHole && m_LatestFrameOnly) {
+        m_DroppedAfterHole += (int)m_RenderQueue.count();
+    }
     if (m_LatestFrameOnly) {
         // Without frame pacing, a frame waiting to be rendered is already late when
         // a newer one arrives (a burst after a network stall, or a renderer blocked
@@ -464,6 +481,11 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps,
     if (m_VsyncSource != nullptr) {
         m_VsyncThread = SDL_CreateThread(Pacer::vsyncThread, "PacerVsync", this);
     }
+
+    // Host R17 item 1: how this client schedules presentation
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Presenter: pacing=%s display_hz=%d stream_fps=%d",
+                enableVrr ? "rtp" : (m_VsyncSource != nullptr ? "vsync" : (m_LatestFrameOnly ? "arrival-newest" : "arrival")),
+                m_DisplayFps, m_MaxVideoFps);
 
     if (m_VsyncRenderer->isRenderThreadSupported()) {
         m_RenderThread = SDL_CreateThread(Pacer::renderThread, "PacerRender", this);
