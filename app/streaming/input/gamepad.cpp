@@ -26,6 +26,9 @@
 // Determines how fast the mouse will move each interval
 #define MOUSE_EMULATION_MOTION_MULTIPLIER 4
 
+// Motion keep-alive period while a controller is held still (host item 16)
+static constexpr uint32_t kMotionKeepAliveMs = 250;
+
 // Determines the maximum motion amount before allowing movement
 #define MOUSE_EMULATION_DEADZONE 2
 
@@ -457,6 +460,7 @@ void SdlInputHandler::handleControllerSensorEvent(SDL_ControllerSensorEvent* eve
                 memcmp(event->data, state->lastAccelEventData, sizeof(event->data)) != 0) {
             memcpy(state->lastAccelEventData, event->data, sizeof(event->data));
             state->lastAccelEventTime = event->timestamp;
+            state->accelSampleKnown = true;
 
             LiSendControllerMotionEvent((uint8_t)state->index, LI_MOTION_TYPE_ACCEL, event->data[0], event->data[1], event->data[2]);
         }
@@ -467,6 +471,7 @@ void SdlInputHandler::handleControllerSensorEvent(SDL_ControllerSensorEvent* eve
                 memcmp(event->data, state->lastGyroEventData, sizeof(event->data)) != 0) {
             memcpy(state->lastGyroEventData, event->data, sizeof(event->data));
             state->lastGyroEventTime = event->timestamp;
+            state->gyroSampleKnown = true;
 
             // Convert rad/s to deg/s
             LiSendControllerMotionEvent((uint8_t)state->index, LI_MOTION_TYPE_GYRO,
@@ -1055,6 +1060,13 @@ void SdlInputHandler::setMotionEventState(uint16_t controllerNumber, uint8_t mot
         // Keep 1 Hz representable and reserve zero for disabled sensors. Round
         // up so millisecond decimation never exceeds the requested frequency.
         uint16_t reportPeriodMs = reportRateHz ? (uint16_t)((1000u + reportRateHz - 1u) / reportRateHz) : 0;
+        if (reportRateHz && !state->gyroReportPeriodMs && !state->accelReportPeriodMs) {
+            state->motionEnabledTime = SDL_GetTicks();
+            state->noMotionLogged = false;
+        }
+        if (reportRateHz && m_MotionKeepAliveTimer == 0) {
+            m_MotionKeepAliveTimer = SDL_AddTimer(kMotionKeepAliveMs, SdlInputHandler::motionKeepAliveTimerCallback, this);
+        }
         switch (motionType) {
         case LI_MOTION_TYPE_ACCEL:
             state->accelReportPeriodMs = reportPeriodMs;
@@ -1068,6 +1080,46 @@ void SdlInputHandler::setMotionEventState(uint16_t controllerNumber, uint8_t mot
         }
     }
 #endif
+}
+
+// Resends the last motion sample of a controller held still, so the host keeps
+// receiving motion while it is enabled (host item 16, R18 item 2). Only real
+// samples are repeated; a controller that never produced one is logged once.
+Uint32 SdlInputHandler::motionKeepAliveTimerCallback(Uint32 interval, void* param)
+{
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    auto me = reinterpret_cast<SdlInputHandler*>(param);
+    const uint32_t now = SDL_GetTicks();
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        GamepadState* state = &me->m_GamepadState[i];
+        if (state->controller == nullptr || (!state->gyroReportPeriodMs && !state->accelReportPeriodMs)) {
+            continue;
+        }
+        if (state->gyroReportPeriodMs && state->gyroSampleKnown &&
+                SDL_TICKS_PASSED(now, state->lastGyroEventTime + kMotionKeepAliveMs)) {
+            state->lastGyroEventTime = now;
+            LiSendControllerMotionEvent((uint8_t)state->index, LI_MOTION_TYPE_GYRO,
+                                        state->lastGyroEventData[0] * 57.2957795f,
+                                        state->lastGyroEventData[1] * 57.2957795f,
+                                        state->lastGyroEventData[2] * 57.2957795f);
+        }
+        if (state->accelReportPeriodMs && state->accelSampleKnown &&
+                SDL_TICKS_PASSED(now, state->lastAccelEventTime + kMotionKeepAliveMs)) {
+            state->lastAccelEventTime = now;
+            LiSendControllerMotionEvent((uint8_t)state->index, LI_MOTION_TYPE_ACCEL,
+                                        state->lastAccelEventData[0], state->lastAccelEventData[1],
+                                        state->lastAccelEventData[2]);
+        }
+        if (!state->gyroSampleKnown && !state->accelSampleKnown && !state->noMotionLogged &&
+                SDL_TICKS_PASSED(now, state->motionEnabledTime + 3000)) {
+            state->noMotionLogged = true;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Controller %d reports motion sensors but produced no motion data in 3 s",
+                        state->index);
+        }
+    }
+#endif
+    return interval;
 }
 
 void SdlInputHandler::setControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t b)

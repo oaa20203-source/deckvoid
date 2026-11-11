@@ -272,6 +272,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+    SDL_RemoveTimer(m_MotionKeepAliveTimer);
+    m_MotionKeepAliveTimer = 0;
 #ifdef __APPLE__
     MacRawMouse::stop();
 #endif

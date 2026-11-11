@@ -43,6 +43,13 @@ struct GamepadState {
     uint16_t accelReportPeriodMs;
     float lastAccelEventData[SDL_arraysize(SDL_ControllerSensorEvent::data)];
     uint32_t lastAccelEventTime;
+
+    // Motion keep-alive (host item 16): a controller held still sends no sensor
+    // events on some platforms, and the host then calls the motion stream stale
+    bool gyroSampleKnown;
+    bool accelSampleKnown;
+    uint32_t motionEnabledTime;
+    bool noMotionLogged;
 #endif
 
     int buttons;
@@ -211,6 +218,10 @@ private:
 
     static
     Uint32 dragTimerCallback(Uint32 interval, void* param);
+
+    static
+    Uint32 motionKeepAliveTimerCallback(Uint32 interval, void* param);
+    SDL_TimerID m_MotionKeepAliveTimer = 0;
 
     SDL_Window* m_Window;
     bool m_MultiController;
