@@ -16,6 +16,9 @@
 #include <QtEndian>
 #include <QNetworkProxy>
 #include <QUdpSocket>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <stdexcept>
 
 #define FAST_FAIL_TIMEOUT_MS 2000
@@ -630,6 +633,26 @@ NvHTTP::getClipboard(int timeoutMs)
     QString text = QString::fromUtf8(reply->readAll());
     delete reply;
     return text;
+}
+
+bool
+NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace)
+{
+    try {
+        const QString response = openConnectionToString(m_BaseUrlHttps, "api/abr/capabilities", nullptr,
+                                                        timeoutMs, NvLogLevel::NVLL_NONE);
+        const QJsonDocument doc = QJsonDocument::fromJson(response.toUtf8());
+        if (!doc.isObject()) {
+            return false;
+        }
+        const QJsonArray features = doc.object().value("features").toArray();
+        *wireBudget = features.contains(QJsonValue("runtime_bitrate_wire_budget")) ||
+                      features.contains(QJsonValue("wire_budget"));
+        *inPlace = features.contains(QJsonValue("runtime_bitrate_in_place"));
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
 }
 
 int

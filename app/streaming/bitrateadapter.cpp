@@ -23,7 +23,7 @@ std::atomic<bool> BitrateAdapter::s_Stop{false};
 QThread* BitrateAdapter::s_Thread = nullptr;
 
 namespace {
-constexpr int kAbsoluteFloorKbps = 10000;
+constexpr int kAbsoluteFloorKbps = 8000; // matches BitratePolicy
 // The uncongested one-way delay is the lowest window minimum over this many windows
 // (60 s): long enough that a standing queue does not become the baseline
 constexpr int kDelayBaselineWindows = 120;
@@ -72,7 +72,7 @@ void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp)
 
 }
 
-void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps)
+void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int startKbps)
 {
     stop();
     if (qgetenv("DECKVOID_ADAPTIVE_BITRATE") == "0" || computer == nullptr || ceilingKbps <= kAbsoluteFloorKbps) {
@@ -86,7 +86,7 @@ void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps)
     s_LastKeyFrameUs = 0;
     s_WindowMinDelayUs = INT64_MAX;
     s_ResetTiming = true;
-    s_Thread = QThread::create([computer, ceilingKbps, fps]() { run(computer, ceilingKbps, fps); });
+    s_Thread = QThread::create([computer, ceilingKbps, fps, startKbps]() { run(computer, ceilingKbps, fps, startKbps); });
     s_Thread->setObjectName("BitrateAdapter");
     s_Thread->start(QThread::LowPriority);
 }
@@ -102,9 +102,9 @@ void BitrateAdapter::stop()
     s_Thread = nullptr;
 }
 
-void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps)
+void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps)
 {
-    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps);
+    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps);
 
     NvHTTP http(computer);
     int64_t windowMins[kDelayBaselineWindows];
@@ -116,10 +116,29 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps)
     uint64_t changeAppliedUs = 0;
     int changesWithoutKeyFrame = 0;
     bool modeKnown = false;
+    bool hostDeclaredInPlace = false; // from /api/abr/capabilities: skip keyframe detection
+
+    // omar_apollo hosts say up front whether a change costs a keyframe (host item 17)
+    {
+        bool wireBudget = false, inPlace = false;
+        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace)) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Adaptive bitrate: host capabilities: wire_budget=%d in_place=%d", wireBudget, inPlace);
+            if (inPlace) {
+                state.inPlaceChanges = true;
+                modeKnown = true;
+                hostDeclaredInPlace = true;
+            }
+        }
+        else {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Adaptive bitrate: host has no /api/abr/capabilities; detecting keyframes after changes");
+        }
+    }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Adaptive bitrate: on (ceiling %d kbps, floor %d kbps, %d frames expected per %d ms)",
-                state.ceilingKbps, state.floorKbps, state.expectedFramesPerWindow, BitratePolicy::kTickMs);
+                "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, floor %d kbps, %d frames expected per %d ms)",
+                state.currentKbps, state.ceilingKbps, state.floorKbps, state.expectedFramesPerWindow, BitratePolicy::kTickMs);
 
     while (!s_Stop) {
         for (int slept = 0; slept < BitratePolicy::kTickMs && !s_Stop; slept += 50) {
@@ -148,7 +167,10 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps)
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
 
         // Does this host send a keyframe with every bitrate change? Watch the first changes.
-        if (changeAppliedUs != 0 && LiGetMicroseconds() - changeAppliedUs >= kKeyFrameAfterChangeUs) {
+        if (hostDeclaredInPlace) {
+            changeAppliedUs = 0;
+        }
+        else if (changeAppliedUs != 0 && LiGetMicroseconds() - changeAppliedUs >= kKeyFrameAfterChangeUs) {
             // The keyframe can arrive before the HTTP answer does, so look from the request on
             const uint64_t keyFrameUs = s_LastKeyFrameUs.load(std::memory_order_relaxed);
             const bool keyFrame = keyFrameUs >= changeRequestedUs && keyFrameUs < changeAppliedUs + kKeyFrameAfterChangeUs;

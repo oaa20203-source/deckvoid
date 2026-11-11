@@ -236,6 +236,7 @@ SOURCES += \
     wm.cpp
 
 HEADERS += \
+    settings/deviceprofile.h \
     streaming/bitrateadapter.h \
     streaming/streamgaplog.h \
     streaming/bitratepolicy.h \

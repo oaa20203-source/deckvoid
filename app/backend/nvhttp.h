@@ -216,6 +216,9 @@ public:
     // does not fit the host's pacing ceiling), 404 (no endpoint or no session),
     // another status code, or 0 when the request failed.
     int setRuntimeBitrate(int kbps, int timeoutMs = 2000, int* appliedKbps = nullptr);
+    // GET /api/abr/capabilities (omar_apollo hosts). False when the host has no such
+    // endpoint or the request fails; then nothing is known and the caller falls back.
+    bool getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace);
 
     QImage
     getBoxArt(int appId);

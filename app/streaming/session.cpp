@@ -1,4 +1,5 @@
 #include "streamgaplog.h"
+#include "settings/deviceprofile.h"
 #include "streaming/input/dualsensehaptics.h"
 #include "streaming/input/steamcontroller/steamcontrollerhost.h"
 #include <QNetworkInterface>
@@ -2086,6 +2087,18 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
+    // The user's bitrate is the adaptive bitrate's ceiling; a device profile can
+    // start the stream below it and let the adapter ramp up (host CR 7, CR 13)
+    m_AbrCeilingKbps = m_StreamConfig.bitrate;
+    if (!(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE) && m_Preferences->adaptiveBitrate &&
+            qgetenv("DECKVOID_ADAPTIVE_BITRATE") != "0") {
+        m_StreamConfig.bitrate = DeviceProfile::current().startFor(m_AbrCeilingKbps);
+        if (m_StreamConfig.bitrate != m_AbrCeilingKbps) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Device profile: starting at %d kbps, adaptive bitrate ceiling %d kbps",
+                        m_StreamConfig.bitrate, m_AbrCeilingKbps);
+        }
+    }
+
     // PyroWave partial frames: let the receive thread release a frame that
     // lost optional detail by its VRR slot instead of after a fixed silence.
     // Nothing is published unless the VRR pacer runs timestamp playout.
@@ -2132,7 +2145,7 @@ bool Session::startConnectionAsync()
 
     // Adapt the bitrate to the link (PyroWave has its own rate control)
     if (!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE) && m_Preferences->adaptiveBitrate) {
-        BitrateAdapter::start(m_Computer, m_StreamConfig.bitrate, m_StreamConfig.fps);
+        BitrateAdapter::start(m_Computer, m_AbrCeilingKbps, m_StreamConfig.fps, m_StreamConfig.bitrate);
     }
     StreamGapLog::logClockAnchor();
     emit connectionStarted();

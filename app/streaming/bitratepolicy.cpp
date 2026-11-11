@@ -31,6 +31,7 @@ constexpr int kFastEveryTicks = 6;          // at most every 3 s
 constexpr double kFastStep = 1.04;
 constexpr double kFastStepNearKnee = 1.015;
 constexpr double kNearKneeShare = 0.95;
+constexpr int kInPlaceKneeRestTicks = 240;  // 2 min after a cut before passing the knee
 
 // Keyframe hosts: every change costs a keyframe, so few and large steps
 constexpr int kSlowCleanTicks = 20;         // 10 s
@@ -44,7 +45,7 @@ constexpr int kSlowKneeProbeMaxTicks = 2400; // 20 min
 
 // Never go below this share of the user's bitrate, or below 10 Mbps
 constexpr double kFloorShare = 0.35;
-constexpr int kAbsoluteFloorKbps = 10000;
+constexpr int kAbsoluteFloorKbps = 8000; // the Deck profile floor (host CR 7)
 }
 
 int BitratePolicy::roundKbps(double kbps)
@@ -52,11 +53,12 @@ int BitratePolicy::roundKbps(double kbps)
     return (int)(kbps / 500.0 + 0.5) * 500;
 }
 
-BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps)
+BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startKbps)
 {
     State s;
     s.ceilingKbps = ceilingKbps;
-    s.currentKbps = ceilingKbps;
+    // A device profile can start below the ceiling (host CR 7); the ramp takes it up
+    s.currentKbps = (startKbps > 0) ? std::min(startKbps, ceilingKbps) : ceilingKbps;
     s.capKbps = ceilingKbps;
     s.floorKbps = std::min(ceilingKbps, std::max(kAbsoluteFloorKbps, roundKbps(ceilingKbps * kFloorShare)));
     s.expectedFramesPerWindow = std::max(0, fps) * kTickMs / 1000;
@@ -80,6 +82,9 @@ int BitratePolicy::decide(State& s, const Window& in)
     }
     s.tick++;
     s.ticksSinceChange++;
+    if (s.ticksSinceCut >= 0) {
+        s.ticksSinceCut++;
+    }
     const bool holding = s.holdTicks > 0;
     if (holding) {
         s.holdTicks--;
@@ -133,6 +138,7 @@ int BitratePolicy::decide(State& s, const Window& in)
         }
         s.capKbps = std::max(s.floorKbps, roundKbps(s.currentKbps * kCapFactor));
         s.holdTicks = kHoldTicks;
+        s.ticksSinceCut = 0;
         // The losses behind this cut are spent: the next one starts a new count
         s.lastLossEventTick = 0;
         s.queueingTicks = 0;
@@ -172,8 +178,17 @@ int BitratePolicy::decide(State& s, const Window& in)
                 s.currentKbps >= s.ceilingKbps) {
             return s.currentKbps;
         }
+        // Shortly after a cut, the knee is a ceiling: the rate above it just failed
+        const bool kneeResting = s.ticksSinceCut >= 0 && s.ticksSinceCut < kInPlaceKneeRestTicks &&
+                                 s.capKbps > 0 && s.capKbps < s.ceilingKbps;
+        if (kneeResting && s.currentKbps >= s.capKbps) {
+            return s.currentKbps;
+        }
         const double step = s.currentKbps < s.capKbps * kNearKneeShare ? kFastStep : kFastStepNearKnee;
-        const int next = std::min(s.ceilingKbps, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * step)));
+        int next = std::min(s.ceilingKbps, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * step)));
+        if (kneeResting) {
+            next = std::min(next, s.capKbps);
+        }
         // Holding a rate above the knee moves the knee up with it
         s.capKbps = std::max(s.capKbps, next);
         s.ticksSinceChange = 0;

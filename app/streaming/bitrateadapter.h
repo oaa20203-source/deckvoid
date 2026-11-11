@@ -33,12 +33,12 @@ public:
     static void noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp);
 
     // Start for a stream at the user's bitrate (the ceiling) and frame rate. Safe to call once per stream.
-    static void start(NvComputer* computer, int ceilingKbps, int fps);
+    static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0);
     // Stop before the connection is torn down. Blocks until the worker exits.
     static void stop();
 
 private:
-    static void run(NvComputer* computer, int ceilingKbps, int fps);
+    static void run(NvComputer* computer, int ceilingKbps, int fps, int startKbps);
 
     static std::atomic<uint32_t> s_Received;
     static std::atomic<uint32_t> s_LossEvents;

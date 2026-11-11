@@ -22,6 +22,8 @@
 #include <vector>
 
 #define SER_STREAMSETTINGS "streamsettings"
+#include "deviceprofile.h"
+
 #define SER_WIDTH "width"
 #define SER_HEIGHT "height"
 #define SER_FPS "fps"
@@ -159,11 +161,13 @@ void StreamingPreferences::reload()
     }
 #endif
 
-    width = settings.value(SER_WIDTH, 1280).toInt();
-    height = settings.value(SER_HEIGHT, 720).toInt();
-    fps = settings.value(SER_FPS, 60).toInt();
+    const DeviceProfile device = DeviceProfile::current();
+    width = settings.value(SER_WIDTH, device.width > 0 ? device.width : 1280).toInt();
+    height = settings.value(SER_HEIGHT, device.height > 0 ? device.height : 720).toInt();
+    fps = settings.value(SER_FPS, device.fps > 0 ? device.fps : 60).toInt();
     enableYUV444 = settings.value(SER_YUV444, false).toBool();
-    bitrateKbps = settings.value(SER_BITRATE, getDefaultBitrate(width, height, fps, enableYUV444)).toInt();
+    bitrateKbps = settings.value(SER_BITRATE, device.ceilingKbps > 0 ? device.ceilingKbps :
+                                              getDefaultBitrate(width, height, fps, enableYUV444)).toInt();
     unlockBitrate = settings.value(SER_UNLOCK_BITRATE, false).toBool();
     adaptiveBitrate = settings.value(SER_ADAPTIVE_BITRATE, true).toBool();
     autoAdjustBitrate = settings.value(SER_AUTOADJUSTBITRATE, true).toBool();
@@ -281,8 +285,10 @@ void StreamingPreferences::reload()
     steamControllerHapticMasterGain = qBound(0, settings.value(SER_STEAMCONTROLLERHAPTICMASTERGAIN, 0).toInt(), 24);
     audioConfig = static_cast<AudioConfig>(settings.value(SER_AUDIOCFG,
                                                   static_cast<int>(AudioConfig::AC_STEREO)).toInt());
+    // The Deck defaults to HEVC: the IDR storms of 2026-11-04 were on the AV1 path (host CR 8)
     videoCodecConfig = static_cast<VideoCodecConfig>(settings.value(SER_VIDEOCFG,
-                                                  static_cast<int>(VideoCodecConfig::VCC_AUTO)).toInt());
+                                                  static_cast<int>(device.steamDeck ? VideoCodecConfig::VCC_FORCE_HEVC :
+                                                                                      VideoCodecConfig::VCC_AUTO)).toInt());
     // Retired optional transports must not be restored by old settings.
     settings.remove("pyrowavecompression");
     settings.remove("pyrowavehybrid");

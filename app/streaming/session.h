@@ -328,6 +328,7 @@ private:
     int m_FlushingWindowEventsRef;
     QStringList m_LaunchWarnings;
     QString m_HostLaunchWarning;
+    int m_AbrCeilingKbps = 0; // the user's bitrate: the adaptive bitrate never goes above it
     int m_ApolloVirtualDisplay = -2;
 
     // Apollo clipboard sync. State is only touched on the SDL main thread while

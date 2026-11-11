@@ -226,8 +226,16 @@ private slots:
         QCOMPARE(clean(s, 5), 71500); // hold, then 2 s clean, at most every 3 s
         QCOMPARE(clean(s, 1), 74500); // +4%
         QCOMPARE(clean(s, 5), 74500);
-        QCOMPARE(clean(s, 1), 75500); // within 5% of the knee: +1.5% (at least 500 kbps)
-        QCOMPARE(clean(s, 6), 76500);
+        QCOMPARE(clean(s, 1), 75500); // up to the knee
+        QCOMPARE(clean(s, 6), 75500); // for 2 min after the cut the knee is a ceiling
+        QCOMPARE(clean(s, 200), 75500);
+        int waited = 0;
+        while (s.currentKbps == 75500 && waited < 100) {
+            clean(s, 1);
+            waited++;
+        }
+        QCOMPARE(s.currentKbps, 76500); // then +1.5% (at least 500 kbps) past it
+        QVERIFY(s.ticksSinceCut >= 240);
         QCOMPARE(s.capKbps, 76500);   // holding above the knee moves it up
         for (int i = 0; i < 1000 && s.currentKbps < 84000; i++) {
             clean(s, 1);

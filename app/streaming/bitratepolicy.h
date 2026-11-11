@@ -31,7 +31,8 @@
 // keyframe after each change):
 // - In-place hosts change the bitrate on the next frame without a keyframe, so
 //   steps are cheap: +4% after 2 clean seconds, at most every 3 s, and +1.5% once
-//   within 5% of the knee or above it.
+//   within 5% of the knee or above it. For 2 minutes after a cut they stop at the
+//   knee instead of re-probing the rate that just failed (host R14).
 // - Hosts that send a keyframe with every change (and hosts not yet identified)
 //   get few, large steps: the first step after a cut waits for 30 clean seconds,
 //   then +15% at most every 9 s up to the knee; a step under 4% is skipped. Above
@@ -72,9 +73,10 @@ public:
         int rampWaitTicks = 0;          // clean windows needed before the next step up
         int capLiftWaitTicks = 0;       // keyframe hosts: clean windows before probing past the knee
         int cutsSinceReset = 0;         // cuts since the stream last held the ceiling
+        int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
     };
 
-    static State initial(int ceilingKbps, int fps);
+    static State initial(int ceilingKbps, int fps, int startKbps = 0);
     // Returns the bitrate for the next window (the current one when nothing changes)
     static int decide(State& s, const Window& w);
     static int roundKbps(double kbps);
