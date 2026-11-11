@@ -798,6 +798,12 @@ PE_VERSION = $$(MOONLIGHT_PE_VERSION)
 }
 DEFINES += VERSION_STR=\\\"$$MOONLIGHT_VERSION\\\"
 
+# The commit this build came from, logged at each stream start so host logs can
+# name the client build (host R18 item 3). Empty when built outside a checkout.
+INK_BUILD_COMMIT = $$system(git -C $$PWD rev-parse --short=9 HEAD 2>/dev/null)
+isEmpty(INK_BUILD_COMMIT): INK_BUILD_COMMIT = unknown
+DEFINES += INK_BUILD_COMMIT=\\\"$$INK_BUILD_COMMIT\\\"
+
 SOURCES += $$PWD/streaming/video/ffmpeg-renderers/pacer/vrr/profile.cpp
 
 # Compact presentation-only stats formatter.

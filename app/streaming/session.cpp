@@ -887,6 +887,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     // the wrong panel's refresh.
     SDL_SetWindowPosition(testWindow, x, y);
 
+    qInfo().noquote() << "Client build:" << VERSION_STR << "commit" << INK_BUILD_COMMIT << "built" << __DATE__ << __TIME__;
     qInfo() << "Server GPU:" << m_Computer->gpuModel;
     qInfo() << "Server GFE version:" << m_Computer->gfeVersion;
 
@@ -2258,6 +2259,9 @@ void Session::start()
 
 void Session::interrupt()
 {
+    // Host R18 item 4: say why the client ended the stream
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Stream stop: requested by the client (quit or disconnect)");
+
     // Stop any connection in progress
     LiInterruptConnection();
 
