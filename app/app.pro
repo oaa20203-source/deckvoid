@@ -796,6 +796,13 @@ PE_VERSION = $$(MOONLIGHT_PE_VERSION)
 !isEmpty(PE_VERSION) {
     VERSION = "$$PE_VERSION"
 }
+# The ink-host transport (new protocol, to-do section G): built so it keeps
+# compiling, not used by streaming yet. See app/backend/inkhost/inkwire.h.
+unix {
+    SOURCES += backend/inkhost/inkcrypto.cpp backend/inkhost/inkcontrol.cpp backend/inkhost/inkvideo.cpp
+    HEADERS += backend/inkhost/inkwire.h backend/inkhost/inkcrypto.h backend/inkhost/inkcontrol.h backend/inkhost/inkvideo.h
+}
+
 DEFINES += VERSION_STR=\\\"$$MOONLIGHT_VERSION\\\"
 
 # The commit this build came from, logged at each stream start so host logs can
