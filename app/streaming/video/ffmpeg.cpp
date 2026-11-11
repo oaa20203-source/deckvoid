@@ -3080,7 +3080,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
 
                     if (++m_ConsecutiveFailedDecodes == FAILED_DECODES_RESET_THRESHOLD) {
                         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                                     "Resetting decoder due to consistent failure");
+                                     "Resetting decoder due to consistent failure (%d failed decodes since the last keyframe); the screen stays empty until the new decoder gets a keyframe", FAILED_DECODES_RESET_THRESHOLD);
 
                         SDL_Event event;
                         event.type = SDL_RENDER_DEVICE_RESET;
@@ -3227,6 +3227,16 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     }
 
     m_VideoGapLog.note(du->receiveTimeUs, (uint32_t)du->frameNumber);
+
+    // Decode errors on the frames right after a loss are transient: a fresh
+    // keyframe starts the count again, so only errors that persist past it can
+    // make the session re-create the decoder (an empty renderer is a black
+    // screen until the next keyframe; host R8 case 2)
+    if (du->frameType == FRAME_TYPE_IDR && m_ConsecutiveFailedDecodes > 0) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Keyframe %d: clearing %d consecutive decode failures", du->frameNumber, m_ConsecutiveFailedDecodes);
+        m_ConsecutiveFailedDecodes = 0;
+    }
 
     // Compare with the host's "Video RTP stamp spread" line (host R17 item 4)
     m_RtpSpread.add(du->rtpTimestamp, du->frameNumber);
@@ -3482,7 +3492,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         // the event loop to destroy and recreate the decoder.
         if (++m_ConsecutiveFailedDecodes == FAILED_DECODES_RESET_THRESHOLD) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "Resetting decoder due to consistent failure");
+                         "Resetting decoder due to consistent failure (%d failed decodes since the last keyframe); the screen stays empty until the new decoder gets a keyframe", FAILED_DECODES_RESET_THRESHOLD);
 
             SDL_Event event;
             event.type = SDL_RENDER_DEVICE_RESET;

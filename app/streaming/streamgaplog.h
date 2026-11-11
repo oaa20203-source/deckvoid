@@ -12,9 +12,10 @@
 // log (keep both machines' clocks synced, e.g. with NTP). One instance per
 // stream (video, audio); call note() from the thread that receives the data.
 //
-// A still screen does not pause video on its own: the host keeps sending at its
-// minimum_fps_target (20 FPS by default). With that set to 0, a still screen can
-// show up here as a video-only pause; a real blackout pauses audio too.
+// With minimum_fps_target 0 (Omar's host since 2026-11-04) a still screen sends
+// no video for seconds: that shows up here as a video-only pause with
+// consecutive frame numbers, which is normal (host CR 10). A real blackout
+// pauses audio too.
 class StreamGapLog
 {
 public:
@@ -31,10 +32,17 @@ public:
             const qint64 startMs = endMs - qint64((arrivalUs - m_LastArrivalUs) / 1000);
             const QByteArray start = QDateTime::fromMSecsSinceEpoch(startMs).toUTC().toString(Qt::ISODateWithMs).toLatin1();
             const QByteArray end = QDateTime::fromMSecsSinceEpoch(endMs).toUTC().toString(Qt::ISODateWithMs).toLatin1();
+            // Host CR 6: one bit separates the causes. Missing numbers mean frames
+            // were sent and lost or dropped (the decoder waited for recovery);
+            // consecutive numbers mean nothing was sent (host idle on a still
+            // screen, or a host stall) or the whole path was down.
+            const bool numbersSkipped = item - m_LastItem > 1;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Stream gap: %s paused %s -> %s UTC (%lld ms, %u -> %u)",
+                        "Stream gap: %s paused %s -> %s UTC (%lld ms, %u -> %u): %s",
                         m_Stream, start.constData(), end.constData(),
-                        (long long)(endMs - startMs), m_LastItem, item);
+                        (long long)(endMs - startMs), m_LastItem, item,
+                        numbersSkipped ? "items lost or dropped in between (loss)"
+                                       : "nothing sent in between (host idle or stalled)");
         }
         m_LastArrivalUs = arrivalUs;
         m_LastItem = item;

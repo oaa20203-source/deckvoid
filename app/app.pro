@@ -182,6 +182,7 @@ SOURCES += \
     backend/identitymanager.cpp \
     backend/nvcomputer.cpp \
     backend/nvhttp.cpp \
+    backend/logshipper.cpp \
     backend/pyrowaveudpprobe.cpp \
     backend/nvpairingmanager.cpp \
     backend/computermanager.cpp \
@@ -272,6 +273,7 @@ HEADERS += \
     backend/apollo/apollootp.h \
     backend/applistparser.h \
     backend/nvhttp.h \
+    backend/logshipper.h \
     backend/poweractions.h \
     backend/launchwarning.h \
     backend/pyrowaveudpprobe.h \

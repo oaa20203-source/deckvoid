@@ -1,3 +1,4 @@
+#include "backend/logshipper.h"
 #include "computermodel.h"
 #include "onlinecomputerentries.h"
 #include "backend/apollo/apollopermissions.h"
@@ -261,6 +262,18 @@ void ComputerModel::wakeComputer(int computerIndex)
 
     DeferredWakeHostTask* wakeTask = new DeferredWakeHostTask(m_Computers[computerIndex]);
     QThreadPool::globalInstance()->start(wakeTask);
+}
+
+void ComputerModel::sendLogsToHost(int computerIndex)
+{
+    Q_ASSERT(computerIndex < m_Computers.count());
+
+    auto* shipper = new LogShipper(this);
+    connect(shipper, &LogShipper::finished, this, [this, shipper](bool ok, QString message) {
+        shipper->deleteLater();
+        emit logsSent(ok, message);
+    });
+    shipper->send(m_Computers[computerIndex]);
 }
 
 void ComputerModel::renameComputer(int computerIndex, QString name)

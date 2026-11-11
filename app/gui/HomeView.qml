@@ -338,6 +338,27 @@ Item {
                 font.pixelSize: 1.6 * cq
                 MouseArea { anchors.fill: parent; anchors.margins: -0.6 * home.cq; cursorShape: Qt.PointingHandCursor; onClicked: window.showSettings() }
             }
+            Item { width: 1; height: 0.8 * cq; visible: home.hasPc }
+            Text {
+                id: sendLogsLink
+                property string result: ""
+                visible: home.hasPc
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: result !== "" ? result : qsTr("Send logs to %1").arg(home.hasPc ? home.pc.name : "")
+                color: Theme.glassFaint
+                font.family: Theme.sansFont
+                font.pixelSize: 1.4 * cq
+                MouseArea {
+                    anchors.fill: parent; anchors.margins: -0.6 * home.cq; cursorShape: Qt.PointingHandCursor
+                    onClicked: { sendLogsLink.result = qsTr("Sending logs…"); home.computerModel.sendLogsToHost(home.pc.idx) }
+                }
+                Connections {
+                    target: home.computerModel
+                    function onLogsSent(ok, message) { sendLogsLink.result = message; sendLogsResetTimer.restart() }
+                }
+                Timer { id: sendLogsResetTimer; interval: 8000; onTriggered: sendLogsLink.result = "" }
+            }
         }
 
         Text {

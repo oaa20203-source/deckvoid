@@ -53,6 +53,10 @@ public:
 
     Q_INVOKABLE void wakeComputer(int computerIndex);
 
+    // Copies the newest client logs to the PC over Taildrop (host item 15);
+    // logsSent() reports the result
+    Q_INVOKABLE void sendLogsToHost(int computerIndex);
+
     Q_INVOKABLE void renameComputer(int computerIndex, QString name);
 
     Q_INVOKABLE QString uuidAt(int computerIndex) const;
@@ -65,6 +69,7 @@ signals:
     void onlineHostsChanged();
     void pairingCompleted(QVariant error);
     void connectionTestCompleted(int result, QString blockedPorts);
+    void logsSent(bool ok, QString message);
 
 private slots:
     void handleComputerStateChanged(NvComputer* computer);

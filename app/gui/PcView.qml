@@ -386,6 +386,10 @@ FocusScope {
                     }
                 }
                 NavigableMenuItem {
+                    text: qsTr("Send Logs to PC")
+                    onTriggered: computerModel.sendLogsToHost(index)
+                }
+                NavigableMenuItem {
                     text: qsTr("Rename PC")
                     onTriggered: {
                         renamePcDialog.pcIndex = index
