@@ -895,6 +895,11 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     m_StreamConfig.fps = m_Preferences->fps;
     snapshotPresentationSettings(testWindow);
+    // The client panel's rate, for hosts that size the virtual display or pace
+    // to it (host R18 item 8; the Deck OLED is 9000)
+    if (m_PresentationSettings.refreshRate > 0) {
+        m_StreamConfig.clientRefreshRateX100 = m_PresentationSettings.refreshRate * 100;
+    }
     m_StreamConfig.bitrate = m_Preferences->bitrateKbps;
 
 #ifndef STEAM_LINK
@@ -1897,8 +1902,27 @@ bool Session::startConnectionAsync()
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
     // Apollo hosts may run Remote Input, which a new launch replaces on the host.
-    const auto launchVerb = ApolloLaunchVerb::choose(m_Computer->currentGameId,
-                                                     m_Computer->apollo.currentGameUuid, m_App);
+    // The cached state can be stale: after a host restart the paused app is gone and
+    // /resume answers 503 (host R18 item 7). Ask the host before choosing.
+    int currentGameId = m_Computer->currentGameId;
+    QString currentGameUuid = m_Computer->apollo.currentGameUuid;
+    if (currentGameId != 0) {
+        try {
+            NvHTTP http(m_Computer);
+            const int hostGameId = http.getCurrentGame(http.getServerInfo(NvHTTP::NvLogLevel::NVLL_ERROR, true));
+            if (hostGameId != currentGameId) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host's running app changed since the last poll: %d -> %d",
+                            currentGameId, hostGameId);
+                currentGameId = hostGameId;
+                if (hostGameId == 0) {
+                    currentGameUuid.clear();
+                }
+            }
+        } catch (const std::exception&) {
+            // Keep the cached state; the launch retry handles a stale resume
+        }
+    }
+    const auto launchVerb = ApolloLaunchVerb::choose(currentGameId, currentGameUuid, m_App);
     Q_ASSERT(launchVerb != ApolloLaunchVerb::Verb::QuitThenLaunch);
 
     bool enableGameOptimizations;

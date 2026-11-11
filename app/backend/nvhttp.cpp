@@ -393,11 +393,20 @@ NvHTTP::startApp(QString verb,
                                    // (Vibeshine: 1000 Hz virtual display in its Automatic mode).
                                    // Other hosts ignore unknown launch parameters.
                                    (clientVrrRequested ? "&clientVrrRequested=1" : "")+
+                                   // The stream rate, the same value as x-nv-video[0].maxFPS in the
+                                   // ANNOUNCE, so the host builds the virtual display at a whole
+                                   // multiple of it on the first stream (host R18 item 8)
+                                   (!isGfe ? "&streamFps="+QString::number(streamConfig->fps) : QString())+
                                    apollo.queryString()+
                                    LiGetLaunchUrlQueryParameters(),
                                    LAUNCH_TIMEOUT_MS);
 
     qInfo() << "Launch response:" << response;
+    if (!isGfe) {
+        qInfo().noquote() << QString("Launch rates: mode=%1x%2x%3 streamFps=%3 (ANNOUNCE maxFPS=%3, clientRefreshRateX100=%4)")
+                             .arg(streamConfig->width).arg(streamConfig->height).arg(streamConfig->fps)
+                             .arg(streamConfig->clientRefreshRateX100);
+    }
 
     // Throws if the request failed
     verifyResponseStatus(response);
