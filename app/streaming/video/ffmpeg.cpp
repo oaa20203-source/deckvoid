@@ -3471,6 +3471,30 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         // this decoder-owned window is read, accumulated, and reset.
         syncPacerTelemetry();
 
+        // !ink: one end-to-end number every 10 s, host capture (pickup) to
+        // the display's presented time, from the capture clock (5 s window)
+        if (m_Pacer && LiIsCaptureTimingEnabled() &&
+                LiGetMicroseconds() - m_LastCaptureLatencyLogUs >= 10000000) {
+            m_LastCaptureLatencyLogUs = LiGetMicroseconds();
+            const auto capture = m_Pacer->captureLatencyStats();
+            LI_CAPTURE_CLOCK_ESTIMATE clock = {};
+            const bool clockOk = LiGetCaptureClockEstimate(0, &clock);
+            const char* kind = capture.displayKind == Vrr13::PresentationTimeKind::DisplayEvent ? "display" :
+                capture.displayKind == Vrr13::PresentationTimeKind::DisplayEstimate ? "display estimate" :
+                "submit only";
+            if (capture.valid) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Capture to %s: median %.1f ms, p95 %.1f ms, +/-%.1f ms (%zu of %zu frames seen on screen)",
+                            kind, capture.medianUs / 1000.0, capture.p95Us / 1000.0,
+                            capture.uncertaintyUs / 1000.0, capture.displayed, capture.eligible);
+            }
+            else {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Capture to display: no samples (clock %s, uncertainty %.1f ms, %zu frames)",
+                            clockOk ? "synced" : "not synced", clock.uncertaintyUs / 1000.0, capture.eligible);
+            }
+        }
+
         // Update overlay stats if it's enabled
         if (Session::get()->getOverlayManager().isStatsEnabled()) {
             VIDEO_STATS lastTwoWndStats = {};
