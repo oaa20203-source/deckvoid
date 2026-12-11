@@ -114,8 +114,13 @@ namespace {
 constexpr Uint32 kEmergencyDropMs = 80;
 // Squeeze while more than this is waiting in Moonlight's queue
 constexpr Uint32 kSqueezeAboveMs = 20;
-// Stretch while the speaker holds this little and nothing is waiting
-constexpr Uint32 kStretchBelowMs = 5;
+// Stretch while nothing is waiting and the speaker holds this much less than
+// its target. At 5 ms (an absolute floor) stretching almost never ran (18
+// stretched against 2136 squeezed), so a steady clock difference between the
+// PC and the Mac's audio device was paid as a gap: the speaker ran dry once
+// every 10.0 s, all stream long. SDL pulls ~10.7 ms per callback, so the
+// stretch has to start well before the queue is nearly empty.
+constexpr Uint32 kStretchBelowTargetMs = 5;
 // 4% faster or slower: below what the ear notices as pitch on short spans
 constexpr double kStretchShare = 0.04;
 }
@@ -195,7 +200,7 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
             outFrames = (Uint32)(inFrames * (1 - kStretchShare) + 0.5);
             m_StatSqueezed++;
         }
-        else if (waitingMs == 0 && deviceMs <= kStretchBelowMs && m_StartedPlaying) {
+        else if (waitingMs == 0 && deviceMs + kStretchBelowTargetMs <= m_TargetDeviceMs && m_StartedPlaying) {
             outFrames = (Uint32)(inFrames * (1 + kStretchShare) + 0.5);
             m_StatStretched++;
         }
