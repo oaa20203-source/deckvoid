@@ -218,6 +218,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         int applied = next;
         const uint64_t requestUs = LiGetMicroseconds();
         const int status = http.setRuntimeBitrate(next, 2000, &applied);
+        LiLogEvent(LI_EVENT_CURRENT_FRAME, "bitrate-request kbps=%d status=%d applied=%d", next, status, applied);
         if (status == 200) {
             retryBackoffTicks = 0;
             state.currentKbps = applied;

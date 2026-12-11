@@ -3114,6 +3114,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // request an IDR frame to reset our decoder state.
                     char reason[96];
                     snprintf(reason, sizeof(reason), "avcodec_receive_frame() error %d", err);
+                    LiLogEvent(LI_EVENT_CURRENT_FRAME, "decode-error receive_frame=%d", err);
                     LiRequestIdrFrameWithReason(reason);
                 }
             } while (err == AVERROR(EAGAIN) && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
@@ -3207,11 +3208,13 @@ void FFmpegVideoDecoder::checkFrameBrightness(const AVFrame* frame, int frameNum
         if (black) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Decoded picture went BLACK at frame %d (%s UTC, mean luma %d)",
                         frameNumber, utc.constData(), luma);
+            LiLogEvent(frameNumber, "black-picture luma=%d", luma);
             m_DecodedBlackSinceUs = nowUs;
         }
         else if (m_DecodedBlackSinceUs != 0) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Decoded picture back at frame %d (%s UTC, mean luma %d) after %.0f ms of black",
                         frameNumber, utc.constData(), luma, (nowUs - m_DecodedBlackSinceUs) / 1000.0);
+            LiLogEvent(frameNumber, "picture-back after_ms=%.0f", (nowUs - m_DecodedBlackSinceUs) / 1000.0);
         }
         m_DecodedBlack = black;
     }
@@ -3507,6 +3510,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     "avcodec_send_packet() failed: %s (frame %d)",
                     errorstring,
                     du->frameNumber);
+        LiLogEvent(du->frameNumber, "decode-error send_packet=%d", err);
 
         // If we've failed a bunch of decodes in a row, the decoder/renderer is
         // clearly unhealthy, so let's generate a synthetic reset event to trigger
@@ -3514,6 +3518,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         if (++m_ConsecutiveFailedDecodes == FAILED_DECODES_RESET_THRESHOLD) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "Resetting decoder due to consistent failure (%d failed decodes since the last keyframe); the screen stays empty until the new decoder gets a keyframe", FAILED_DECODES_RESET_THRESHOLD);
+            LiLogEvent(du->frameNumber, "decoder-reset failed_decodes=%d (screen empty until a keyframe)", FAILED_DECODES_RESET_THRESHOLD);
 
             SDL_Event event;
             event.type = SDL_RENDER_DEVICE_RESET;
