@@ -54,6 +54,9 @@ constexpr int kLightUsedPct = 35;
 constexpr int kLinkDelaySpikeMs = 50;
 constexpr int kLinkDelayBoostBackoffMs = 25;
 constexpr int kLinkDelayBoostFlatMs = 15;
+// Going back up after a cut waits for the network delay to settle under this
+// (seen: returns at +31 and +33 ms, each followed by another spike within seconds)
+constexpr int kLinkDelaySettledMs = 20;
 // Wi-Fi: smaller boost steps and a lower boost limit
 constexpr double kCautiousBoostStep = 1.05;
 constexpr double kCautiousBoostShare = 1.25;
@@ -357,6 +360,9 @@ int BitratePolicy::decide(State& s, const Window& in)
         if (s.currentKbps < s.ceilingKbps) {
             // Recovering from a cut: straight back to the user's bitrate, or to
             // the knee while resting after a failed return
+            if (w.linkDelayMs >= kLinkDelaySettledMs) {
+                return s.currentKbps;
+            }
             next = s.kneeRestTicks > 0 ? std::min(s.ceilingKbps, s.capKbps) : s.ceilingKbps;
             if (next <= s.currentKbps) {
                 return s.currentKbps;

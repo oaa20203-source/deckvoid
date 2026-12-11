@@ -39,7 +39,8 @@
 // Stepping up depends on the host (BitrateAdapter finds out by watching for a
 // keyframe after each change):
 // - In-place hosts change the bitrate on the next frame without a keyframe, so
-//   recovery is one step: after 3 clean seconds the bitrate goes straight back to
+//   recovery is one step: after 3 clean seconds, once the network delay has
+//   settled (under 20 ms over its baseline), the bitrate goes straight back to
 //   the user's. Only if that fails again within 30 s does it rest at the knee
 //   (90% of the rate that failed) for a minute before trying again.
 // - Hosts that send a keyframe with every change (and hosts not yet identified)

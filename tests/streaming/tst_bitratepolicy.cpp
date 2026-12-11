@@ -435,6 +435,19 @@ private slots:
         QCOMPARE(clean(s, 100), 84000);   // never above the user's bitrate
     }
 
+    void theReturnWaitsForTheDelayToSettle()
+    {
+        auto s = fresh(84000, 120, true);
+        sustainedLoss(s);
+        for (int i = 0; i < 20; i++) {
+            Window w = win(65);
+            w.linkDelayMs = 30;
+            step(s, w);
+        }
+        QCOMPARE(s.currentKbps, 71500);
+        QCOMPARE(clean(s, 1), 84000);
+    }
+
     void aFailedReturnRestsAtTheKnee()
     {
         auto s = fresh(84000, 120, true);

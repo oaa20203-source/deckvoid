@@ -122,7 +122,8 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     // arrive in bursts, so that dropped runs of audio and crackled. DeckVoid
     // keeps the same 30 ms target (no extra delay) but drops at most every
     // other chunk, so a burst costs short gaps instead of a run of silence.
-    if (pendingMs > 30 && !m_DroppedLastChunk) {
+    // The threshold adapts to bursty links (see m_DropThresholdMs)
+    if (pendingMs > m_DropThresholdMs && !m_DroppedLastChunk) {
         m_DroppedLastChunk = true;
         m_StatDropped++;
         logAudioStats(pendingMs, deviceMsBefore);
@@ -188,12 +189,30 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         m_CalmSeconds = 0;
     }
 
+    // Adapt the drop threshold: bursts that keep pushing the queue past it
+    // raise it (up to 50 ms); 30 calm seconds well under it lower it again
+    const Uint32 previousDropMs = m_DropThresholdMs;
+    if (m_StatDropped >= 3) {
+        m_DropThresholdMs = SDL_min(50u, m_DropThresholdMs + 10);
+        m_DropCalmSeconds = 0;
+    }
+    else if (m_StatDropped == 0 && m_StatMaxPendingMs + 10 < m_DropThresholdMs) {
+        if (++m_DropCalmSeconds >= 30) {
+            m_DropThresholdMs = SDL_max(30u, m_DropThresholdMs - 5);
+            m_DropCalmSeconds = 0;
+        }
+    }
+    else {
+        m_DropCalmSeconds = 0;
+    }
+
     // One line per second, only when something is worth seeing
-    if (m_StatDropped != 0 || m_StatUnderruns != 0 || m_StatMaxPendingMs > 30 || previousTarget != m_TargetDeviceMs) {
+    if (m_StatDropped != 0 || m_StatUnderruns != 0 || m_StatMaxPendingMs > m_DropThresholdMs ||
+            previousTarget != m_TargetDeviceMs || previousDropMs != m_DropThresholdMs) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "Audio 1s: played %u, dropped %u, speaker ran dry %u, max waiting %u ms, max device queue %u ms, speaker buffer %u -> %u ms",
+                    "Audio 1s: played %u, dropped %u, speaker ran dry %u, max waiting %u ms, max device queue %u ms, speaker buffer %u -> %u ms, drop above %u -> %u ms",
                     m_StatQueued, m_StatDropped, m_StatUnderruns, m_StatMaxPendingMs, m_StatMaxDeviceMs,
-                    previousTarget, m_TargetDeviceMs);
+                    previousTarget, m_TargetDeviceMs, previousDropMs, m_DropThresholdMs);
     }
     m_StatWindowStartMs = now;
     m_StatQueued = m_StatDropped = m_StatUnderruns = 0;
