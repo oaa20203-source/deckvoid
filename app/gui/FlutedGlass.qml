@@ -30,8 +30,10 @@ ShaderEffect {
     Behavior on grey { NumberAnimation { duration: 500 } }
 
     // The speed chosen in the mockup: 62 on its slider, 2.48 units a second
+    // Paused while !ink is not the app in front: the panels redraw at the
+    // display's full rate, about 9% CPU on an M-series Mac with nobody looking
     FrameAnimation {
-        running: glass.running && glass.visible
+        running: glass.running && glass.visible && Qt.application.state === Qt.ApplicationActive
         onTriggered: glass.time += Math.min(frameTime, 0.1) * 2.48
     }
 }
