@@ -57,6 +57,10 @@ constexpr int kLinkDelayBoostFlatMs = 15;
 // Wi-Fi: smaller boost steps and a lower boost limit
 constexpr double kCautiousBoostStep = 1.05;
 constexpr double kCautiousBoostShare = 1.25;
+// After a boost backs off for delay, it stays under this share of the rate
+// that choked, for this long (2 min)
+constexpr double kBoostMemoryShare = 0.9;
+constexpr int kBoostMemoryTicks = 240;
 constexpr int kLightTicks = 20;             // 10 s of light content
 constexpr double kBoostReleaseStep = 0.9;
 
@@ -133,6 +137,9 @@ int BitratePolicy::decide(State& s, const Window& in)
     if (s.kneeRestTicks > 0) {
         s.kneeRestTicks--;
     }
+    if (s.boostMemoryTicks > 0 && --s.boostMemoryTicks == 0) {
+        s.boostMemoryKbps = 0;
+    }
     const bool holding = s.holdTicks > 0;
     if (holding) {
         s.holdTicks--;
@@ -207,6 +214,8 @@ int BitratePolicy::decide(State& s, const Window& in)
     // Boosted and the network delay starts to rise: back to the user's bitrate
     // (not a cut: no knee, no hold)
     if (s.currentKbps > s.ceilingKbps && w.linkDelayMs >= kLinkDelayBoostBackoffMs) {
+        s.boostMemoryKbps = std::max(s.ceilingKbps, roundKbps(s.currentKbps * kBoostMemoryShare));
+        s.boostMemoryTicks = kBoostMemoryTicks;
         s.cutReason = "network delay rising while boosted (ms above the baseline)";
         s.cutReasonValue = w.linkDelayMs;
         s.cleanTicks = 0;
@@ -332,8 +341,11 @@ int BitratePolicy::decide(State& s, const Window& in)
 
     if (s.inPlaceChanges) {
         // A busy scene may go past the user's bitrate, up to the boost ceiling
-        const int boostLimit = s.cautiousBoost ?
+        int boostLimit = s.cautiousBoost ?
                 std::min(s.boostCeilingKbps, roundKbps(s.ceilingKbps * kCautiousBoostShare)) : s.boostCeilingKbps;
+        if (s.boostMemoryKbps > 0) {
+            boostLimit = std::min(boostLimit, s.boostMemoryKbps);
+        }
         const bool boosting = s.demandTicks >= kDemandTicks && boostLimit > s.ceilingKbps &&
                               s.currentKbps >= s.ceilingKbps && w.linkDelayMs < kLinkDelayBoostFlatMs;
         const int limit = boosting ? boostLimit : s.ceilingKbps;

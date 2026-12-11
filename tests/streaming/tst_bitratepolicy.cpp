@@ -361,6 +361,18 @@ private slots:
         QCOMPARE(content(s, 0.8, 200), 75000);
     }
 
+    void aBoostThatChokedStaysUnderThatRateForTwoMinutes()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        QCOMPARE(step(s, delayed(s, 30)), 60000);
+        // Busy again: the boost stops at 81000 (90% of the 90000 that choked)
+        QCOMPARE(content(s, 0.8, 100), 81000);
+        // Two minutes later it may try higher
+        QCOMPARE(content(s, 0.8, 160), 90000);
+    }
+
     void boostOffOrKeyframeHostsNeverGoAbove()
     {
         auto off = boostable(0);

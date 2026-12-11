@@ -155,7 +155,15 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 {
     BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps);
     const char* link = linkKind(computer->activeAddress.address());
-    state.cautiousBoost = strcmp(link, "wired") != 0;
+    // Wi-Fi: no boost (state.boostCeilingKbps = ceiling); unknown: a cautious one
+    if (strcmp(link, "wifi") == 0) {
+        state.boostCeilingKbps = state.ceilingKbps;
+    }
+    state.cautiousBoost = strcmp(link, "unknown") == 0;
+    if (state.cautiousBoost) {
+        state.boostCeilingKbps = std::min(state.boostCeilingKbps,
+                                          BitratePolicy::roundKbps(state.ceilingKbps * 1.25));
+    }
     uint32_t rttMins[kRttBaselineWindows];
     std::fill(std::begin(rttMins), std::end(rttMins), UINT32_MAX);
     int rttIndex = 0;
@@ -195,7 +203,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                 "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, busy scenes up to %d kbps, floor %d kbps, %d frames expected per %d ms, %s link%s)",
                 state.currentKbps, state.ceilingKbps, state.boostCeilingKbps, state.floorKbps,
                 state.expectedFramesPerWindow, BitratePolicy::kTickMs, link,
-                state.cautiousBoost ? ", cautious boost" : "");
+                strcmp(link, "wifi") == 0 ? ", no boost" : state.cautiousBoost ? ", cautious boost" : "");
 
     while (!s_Stop) {
         for (int slept = 0; slept < BitratePolicy::kTickMs && !s_Stop; slept += 50) {

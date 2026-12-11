@@ -59,8 +59,11 @@
 //   the ceiling, 10% every 3 s. That is not a cut: no knee, no hold.
 // - A boost needs a flat network delay (under 15 ms over the baseline) for every
 //   step, and goes straight back to the user's bitrate at the first rise (25 ms).
-// - On Wi-Fi (or an unknown link) the boost is cautious: +5% steps, at most 25%
-//   over the user's bitrate.
+// - On Wi-Fi there is no boost: the link chokes just above the user's bitrate
+//   (seen: delay spikes every 10-20 s at 63-75 Mbps, and a 2 s stall at 73).
+//   On an unknown link the boost is cautious: +5% steps, at most 25% over.
+// - Where the boost backed off for delay, it stays under 90% of that rate for
+//   2 minutes.
 // - Loss and queueing above the ceiling cut as they do anywhere else.
 class BitratePolicy
 {
@@ -89,7 +92,9 @@ public:
         int capKbps = 0;                // the knee: 90% of the bitrate that last failed
         int expectedFramesPerWindow = 0; // stream fps / 2; 0 when unknown
         bool inPlaceChanges = false;    // the host changes the bitrate without a keyframe
-        bool cautiousBoost = false;     // Wi-Fi or an unknown link: small boost steps, lower boost limit
+        bool cautiousBoost = false;     // an unknown link: small boost steps, lower boost limit
+        int boostMemoryKbps = 0;        // the boost stays under this after a delay back-off (0: none)
+        int boostMemoryTicks = 0;       // windows left for that limit
         uint32_t tick = 0;
         uint32_t lastLossEventTick = 0; // 0 when none yet
         int cleanTicks = 0;             // consecutive clean, full windows
