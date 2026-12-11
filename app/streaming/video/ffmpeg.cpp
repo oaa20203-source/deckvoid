@@ -3483,16 +3483,24 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 capture.displayKind == Vrr13::PresentationTimeKind::DisplayEstimate ? "display estimate" :
                 "submit only";
             if (capture.valid) {
+                char composed[96] = "";
+                if (m_CompositionToPickupFrames != 0) {
+                    const double waitMs = m_CompositionToPickupSumUs / 1000.0 / m_CompositionToPickupFrames;
+                    snprintf(composed, sizeof(composed), "; game frame to %s about %.1f ms (host wait avg %.1f ms)",
+                             kind, capture.medianUs / 1000.0 + waitMs, waitMs);
+                }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Capture to %s: median %.1f ms, p95 %.1f ms, +/-%.1f ms (%zu of %zu frames seen on screen)",
+                            "Capture to %s: median %.1f ms, p95 %.1f ms, +/-%.1f ms (%zu of %zu frames seen on screen)%s",
                             kind, capture.medianUs / 1000.0, capture.p95Us / 1000.0,
-                            capture.uncertaintyUs / 1000.0, capture.displayed, capture.eligible);
+                            capture.uncertaintyUs / 1000.0, capture.displayed, capture.eligible, composed);
             }
             else {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Capture to display: no samples (clock %s, uncertainty %.1f ms, %zu frames)",
                             clockOk ? "synced" : "not synced", clock.uncertaintyUs / 1000.0, capture.eligible);
             }
+            m_CompositionToPickupSumUs = 0;
+            m_CompositionToPickupFrames = 0;
         }
 
         // Update overlay stats if it's enabled
@@ -3637,6 +3645,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
     if (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE) {
         FrameCaptureTimestamp::attach(m_Pkt, du->captureStartHostUs);
+        // !ink capture timing v2: host time from game composition to pickup
+        if (du->captureCompositionHostUs != 0 && du->captureStartHostUs >= du->captureCompositionHostUs &&
+                du->captureStartHostUs - du->captureCompositionHostUs < 1000000) {
+            m_CompositionToPickupSumUs += du->captureStartHostUs - du->captureCompositionHostUs;
+            m_CompositionToPickupFrames++;
+        }
     }
 #endif
     err = avcodec_send_packet(m_VideoDecoderCtx, m_Pkt);

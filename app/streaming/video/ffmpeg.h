@@ -150,6 +150,8 @@ private:
     VIDEO_STATS m_GlobalVideoStats;
     PacerTelemetrySnapshot m_LastPacerTelemetry;
     uint64_t m_LastCaptureLatencyLogUs = 0;
+    uint64_t m_CompositionToPickupSumUs = 0;
+    uint64_t m_CompositionToPickupFrames = 0;
     PyroWavePacketLossWarning m_PyroWavePacketLossWarning;
     uint64_t m_LastTimingGraphUs = 0;
     bool m_VrrUsesMaximumBuffer = false;
