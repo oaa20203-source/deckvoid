@@ -34,9 +34,13 @@ macx {
     QMAKE_MACOSX_DEPLOYMENT_TARGET = 27.0
     QMAKE_APPLE_DEVICE_ARCHS = arm64
 
-    QMAKE_CFLAGS   += -mcpu=apple-m1 -mtune=apple-m5
-    QMAKE_CXXFLAGS += -mcpu=apple-m1 -mtune=apple-m5
-    QMAKE_OBJECTIVE_CFLAGS += -mcpu=apple-m1 -mtune=apple-m5
+    # Older Xcode clang (GitHub's macOS runners) does not know apple-m5:
+    # tune for M5 only where the compiler accepts it
+    INK_MTUNE = apple-m1
+    system("clang -mcpu=apple-m1 -mtune=apple-m5 -x c -c /dev/null -o /dev/null >/dev/null 2>&1"): INK_MTUNE = apple-m5
+    QMAKE_CFLAGS   += -mcpu=apple-m1 -mtune=$$INK_MTUNE
+    QMAKE_CXXFLAGS += -mcpu=apple-m1 -mtune=$$INK_MTUNE
+    QMAKE_OBJECTIVE_CFLAGS += -mcpu=apple-m1 -mtune=$$INK_MTUNE
 
     CONFIG(release, debug|release) {
         QMAKE_CFLAGS_RELEASE   -= -O2
