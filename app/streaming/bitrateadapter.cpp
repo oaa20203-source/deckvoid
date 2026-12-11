@@ -224,9 +224,15 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
     // omar_apollo hosts say up front whether a change costs a keyframe (host item 17)
     {
-        bool wireBudget = false, inPlace = false;
-        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace)) {
+        bool wireBudget = false, inPlace = false, runningTotals = false;
+        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals)) {
             hostHasAbrStatus = true;
+            // Mouse as running totals, unsequenced (agreed with the host);
+            // INK_RUNNING_TOTALS=0 keeps the old reliable mouse packets
+            const bool totalsOff = qgetenv("INK_RUNNING_TOTALS") == "0";
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host input_running_totals: %s%s",
+                        runningTotals ? "yes" : "no", (runningTotals && totalsOff) ? " (off by INK_RUNNING_TOTALS=0)" : "");
+            LiSetInputRunningTotals(runningTotals && !totalsOff);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: host capabilities: wire_budget=%d in_place=%d", wireBudget, inPlace);
             if (inPlace) {

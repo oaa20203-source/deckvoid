@@ -688,7 +688,7 @@ NvHTTP::getClipboard(int timeoutMs)
 }
 
 bool
-NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace)
+NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace, bool* runningTotals)
 {
     try {
         const QString response = openConnectionToString(m_BaseUrlHttps, "api/abr/capabilities", nullptr,
@@ -701,6 +701,9 @@ NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace)
         *wireBudget = features.contains(QJsonValue("runtime_bitrate_wire_budget")) ||
                       features.contains(QJsonValue("wire_budget"));
         *inPlace = features.contains(QJsonValue("runtime_bitrate_in_place"));
+        if (runningTotals != nullptr) {
+            *runningTotals = features.contains(QJsonValue("input_running_totals"));
+        }
         return true;
     } catch (const std::exception&) {
         return false;

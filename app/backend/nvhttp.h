@@ -232,7 +232,7 @@ public:
     int setRuntimeBitrate(int kbps, int timeoutMs = 2000, int* appliedKbps = nullptr);
     // GET /api/abr/capabilities (omar_apollo hosts). False when the host has no such
     // endpoint or the request fails; then nothing is known and the caller falls back.
-    bool getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace);
+    bool getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace, bool* runningTotals = nullptr);
     // The "encoder" object of /api/abr/capabilities (agreed with the host
     // 2026-12-11): how hard the encoder works over the last window. Returns -1
     // when the host does not report it (unknown), 1 when the encoder is losing
