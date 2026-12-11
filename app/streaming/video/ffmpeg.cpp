@@ -1,3 +1,4 @@
+#include "streaming/inkab.h"
 #include "streaming/bitrateadapter.h"
 #include "streaming/streamgaplog.h"
 #include <CaptureClock.h>
@@ -461,6 +462,7 @@ void FFmpegVideoDecoder::reset()
 
     if (m_CurrentTestMode != TestMode::TestFrameOnly) {
         logVideoStats(m_GlobalVideoStats, "Global video stats");
+        InkAb::drawables() = 0;
 
         // !ink: one line per stream to compare test streams (pairs with the
         // host's end-of-stream summary)
@@ -479,6 +481,17 @@ void FFmpegVideoDecoder::reset()
                         medianMs, worstP95Ms, m_LateFrameCount, g.totalFrames,
                         g.totalFrames ? 100.0 * g.networkDroppedFrames / g.totalFrames : 0.0,
                         g.totalFrames ? 100.0 * g.pacerDroppedFrames / g.totalFrames : 0.0);
+            for (int i = 0; i < 2; i++) {
+                if (m_AbMedianUs[i].empty()) {
+                    continue;
+                }
+                std::vector<uint64_t> med = m_AbMedianUs[i], p95 = m_AbP95Us[i];
+                std::sort(med.begin(), med.end());
+                std::sort(p95.begin(), p95.end());
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Stream summary (client) A/B %d drawables: capture to display median %.1f ms, typical p95 %.1f ms (%zu clean 10 s windows)",
+                            i + 2, med[(med.size() - 1) / 2] / 1000.0, p95[(p95.size() - 1) / 2] / 1000.0, med.size());
+            }
         }
     }
     else {
@@ -3503,6 +3516,13 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 "submit only";
             if (capture.valid) {
                 m_CaptureMedianHistoryUs.push_back(capture.medianUs);
+                // A/B: count this window for the current arm only if the whole
+                // 5 s window came after the last switch
+                const unsigned arm = InkAb::drawables().load();
+                if ((arm == 2 || arm == 3) && LiGetMicroseconds() - InkAb::switchedUs().load() >= 5500000) {
+                    m_AbMedianUs[arm - 2].push_back(capture.medianUs);
+                    m_AbP95Us[arm - 2].push_back(capture.p95Us);
+                }
                 m_CaptureWorstP95Us = std::max<uint64_t>(m_CaptureWorstP95Us, capture.p95Us);
                 char composed[96] = "";
                 if (m_CompositionToPickupFrames != 0) {

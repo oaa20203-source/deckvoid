@@ -2,6 +2,7 @@
 // libavutil both defining AVMediaType
 #define AVMediaType AVMediaType_FFmpeg
 #include "streaming/latencyprobe.h"
+#include "streaming/inkab.h"
 #include "vt.h"
 #include "pacer/pacer.h"
 #include "ivrrframepresenter.h"
@@ -1075,11 +1076,15 @@ public:
                 const uint64_t nowUs = LiGetMicroseconds();
                 if (m_AbSwitchUs == 0) {
                     m_AbSwitchUs = nowUs;
+                    InkAb::drawables() = (unsigned)m_FixedDrawableCount;
+                    InkAb::switchedUs() = nowUs;
                 }
                 else if (nowUs - m_AbSwitchUs >= 30000000) {
                     m_AbSwitchUs = nowUs;
                     m_FixedDrawableCount = m_FixedDrawableCount == 2 ? 3 : 2;
                     m_MetalLayer.maximumDrawableCount = m_FixedDrawableCount;
+                    InkAb::drawables() = (unsigned)m_FixedDrawableCount;
+                    InkAb::switchedUs() = nowUs;
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "A/B: Metal layer now %lu drawables",
                                 (unsigned long)m_FixedDrawableCount);
                 }
