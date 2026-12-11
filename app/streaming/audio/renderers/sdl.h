@@ -43,6 +43,7 @@ private:
     // swings past 30 ms on its own and dropping cost ~3% of the audio.
     Uint32 m_DropThresholdMs = 30;
     Uint32 m_DropCalmSeconds = 0;
+    Uint32 m_StreamSeconds = 0;        // seconds of stats so far (startup grace)
 
     // Adaptive speaker buffer, for the lowest latency the link allows: keep
     // 20 ms queued for the speaker, grow by 10 ms (to 60 ms) in any second where

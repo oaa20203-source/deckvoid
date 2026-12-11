@@ -187,6 +187,13 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
 
     // Adapt the speaker buffer: as small as possible without audible gaps
     const Uint32 previousTarget = m_TargetDeviceMs;
+    // The first seconds of a stream deliver audio in bursts while the link
+    // settles; underruns then grew the buffer to 50 ms in 3 s and it stayed
+    // there. They do not count for 5 s.
+    if (m_StreamSeconds < 5) {
+        m_StreamSeconds++;
+        m_StatUnderruns = 0;
+    }
     if (m_StatUnderruns >= 2) {
         m_TargetDeviceMs = SDL_min(60u, m_TargetDeviceMs + 10);
         m_CalmSeconds = 0;

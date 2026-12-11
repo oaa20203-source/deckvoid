@@ -168,11 +168,25 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     // unknown links: a cautious one
     const bool wifi = strcmp(link, "wifi") == 0;
     int userBoostCeilingKbps = state.boostCeilingKbps;  // lowered when the host clamps or refuses
+    // The transmit rate jumps around (seen: 400 at stream start, 300 seven
+    // seconds later), so the limit uses the lowest reading of the last minute
+    int wifiRates[12];
+    std::fill(std::begin(wifiRates), std::end(wifiRates), 0);
+    int wifiRateIndex = 0;
+    int wifiRateReadings = 0;
     auto wifiBoostCeiling = [&]() {
         int rateMbps = 0;
 #ifdef Q_OS_DARWIN
         rateMbps = macWifiTransmitRateMbps();
 #endif
+        wifiRates[wifiRateIndex] = rateMbps;
+        wifiRateIndex = (wifiRateIndex + 1) % 12;
+        wifiRateReadings = std::min(12, wifiRateReadings + 1);
+        rateMbps = *std::min_element(wifiRates, wifiRates + wifiRateReadings);
+        // Until a minute of readings exists, no boost at all
+        if (wifiRateReadings < 12) {
+            rateMbps = 0;
+        }
         return std::min(userBoostCeilingKbps,
                         std::max(state.ceilingKbps, BitratePolicy::roundKbps(rateMbps * 1000 * kWifiBoostShare)));
     };
