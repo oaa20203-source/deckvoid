@@ -22,6 +22,11 @@
 //   congestion: a lower bitrate would not prevent the next one. It holds the bitrate
 //   for 2 s, never cuts, and is not counted as a loss event. A pause with no loss is
 //   a still screen (the host sends nothing when nothing changes): a neutral window.
+// - A network delay spike (the control link's round trip 50 ms or more over its
+//   uncongested baseline) cuts at once, to 15% below the user's bitrate or lower:
+//   the link is overloaded before a single video frame shows it.
+// - A collapse (half or more of a window's expected frames lost beyond repair)
+//   drops straight to the floor, even during a hold.
 // - A cut is 15%, and remembers 90% of the bitrate that failed (the knee).
 // - For 2 s after a cut, loss is ignored (not even counted toward a repeat): frames
 //   encoded at the old bitrate are still in flight. The losses behind a cut are not
@@ -50,6 +55,10 @@
 //   bitrate plus the boost they chose; 0% turns it off).
 // - When the content gets lighter (under 35% used for 10 s) it steps back toward
 //   the ceiling, 10% every 3 s. That is not a cut: no knee, no hold.
+// - A boost needs a flat network delay (under 15 ms over the baseline) for every
+//   step, and goes straight back to the user's bitrate at the first rise (25 ms).
+// - On Wi-Fi (or an unknown link) the boost is cautious: +5% steps, at most 25%
+//   over the user's bitrate.
 // - Loss and queueing above the ceiling cut as they do anywhere else.
 class BitratePolicy
 {
@@ -65,6 +74,7 @@ public:
         bool outage = false;            // no video packets at all for 250 ms or more
         uint32_t unrecoverableFrames = 0; // frames the network lost beyond repair, decoded or not
         int usedKbps = 0;               // what the received frames carried, as a bitrate (0 when unknown)
+        int linkDelayMs = 0;            // control round trip above its baseline (0 when unknown)
     };
 
     struct State {
@@ -77,6 +87,7 @@ public:
         int capKbps = 0;                // the knee: 90% of the bitrate that last failed
         int expectedFramesPerWindow = 0; // stream fps / 2; 0 when unknown
         bool inPlaceChanges = false;    // the host changes the bitrate without a keyframe
+        bool cautiousBoost = false;     // Wi-Fi or an unknown link: small boost steps, lower boost limit
         uint32_t tick = 0;
         uint32_t lastLossEventTick = 0; // 0 when none yet
         int cleanTicks = 0;             // consecutive clean, full windows

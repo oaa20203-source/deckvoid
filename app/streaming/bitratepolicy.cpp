@@ -49,6 +49,14 @@ constexpr int kDemandUsedPct = 60;
 constexpr int kDemandTicks = 3;             // 1.5 s of busy content
 constexpr double kBoostStep = 1.10;
 constexpr int kLightUsedPct = 35;
+// Network delay (control round trip over its baseline): a spike cuts at once; a
+// boost backs off at the first rise and steps only while it is flat
+constexpr int kLinkDelaySpikeMs = 50;
+constexpr int kLinkDelayBoostBackoffMs = 25;
+constexpr int kLinkDelayBoostFlatMs = 15;
+// Wi-Fi: smaller boost steps and a lower boost limit
+constexpr double kCautiousBoostStep = 1.05;
+constexpr double kCautiousBoostShare = 1.25;
 constexpr int kLightTicks = 20;             // 10 s of light content
 constexpr double kBoostReleaseStep = 0.9;
 
@@ -139,6 +147,68 @@ int BitratePolicy::decide(State& s, const Window& in)
         s.severeQueueingTicks = 0;
         s.holdTicks = std::max(s.holdTicks, kHoldTicks);
         return s.currentKbps;
+    }
+
+    // A collapse: most of the stream is being lost beyond repair. Straight to the
+    // floor, even during a hold: 15% steps every 2 s took 20 s to get there
+    // while the picture stayed frozen.
+    const uint32_t collapseFrames = s.expectedFramesPerWindow > 0 ?
+            std::max<uint32_t>(kMinFramesPerWindow, (uint32_t)s.expectedFramesPerWindow / 2) : 30;
+    if (!w.outage && w.unrecoverableFrames >= collapseFrames && s.currentKbps > s.floorKbps) {
+        s.cutReason = "nearly every frame lost beyond repair (frames)";
+        s.cutReasonValue = (int)w.unrecoverableFrames;
+        s.capKbps = std::max(s.floorKbps, roundKbps(std::min(s.currentKbps, s.ceilingKbps) * kCapFactor));
+        s.holdTicks = kHoldTicks;
+        s.ticksSinceCut = 0;
+        s.ticksSinceRestore = -1;
+        s.kneeRestTicks = kKneeRestTicks;
+        s.lastLossEventTick = 0;
+        for (auto& events : s.lossWindows) events = 0;
+        s.cleanTicks = 0;
+        s.queueingTicks = 0;
+        s.severeQueueingTicks = 0;
+        s.rampWaitTicks = kSlowCleanTicksAfterCut;
+        s.cutsSinceReset++;
+        s.ticksSinceChange = 0;
+        return s.floorKbps;
+    }
+
+    // A network delay spike: the link is overloaded before any video frame shows
+    // it (seen: the round trip went from 30 to 150 ms 3 s before every frame was
+    // being lost, at 90 Mbps). Cut at once, to below the user's bitrate.
+    if (w.linkDelayMs >= kLinkDelaySpikeMs && !holding) {
+        const int next = std::max(s.floorKbps,
+                                  std::min(roundKbps(s.ceilingKbps * kBackoffFactor),
+                                           roundKbps(s.currentKbps * kBackoffFactor)));
+        if (next < s.currentKbps) {
+            s.cutReason = "network delay spike (ms above the baseline)";
+            s.cutReasonValue = w.linkDelayMs;
+            s.capKbps = std::max(s.floorKbps, roundKbps(std::min(s.currentKbps, s.ceilingKbps) * kCapFactor));
+            s.holdTicks = kHoldTicks;
+            s.ticksSinceCut = 0;
+            if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
+                s.kneeRestTicks = kKneeRestTicks;
+            }
+            s.ticksSinceRestore = -1;
+            s.lastLossEventTick = 0;
+            for (auto& events : s.lossWindows) events = 0;
+            s.cleanTicks = 0;
+            s.rampWaitTicks = kSlowCleanTicksAfterCut;
+            s.cutsSinceReset++;
+            s.ticksSinceChange = 0;
+            return next;
+        }
+    }
+
+    // Boosted and the network delay starts to rise: back to the user's bitrate
+    // (not a cut: no knee, no hold)
+    if (s.currentKbps > s.ceilingKbps && w.linkDelayMs >= kLinkDelayBoostBackoffMs) {
+        s.cutReason = "network delay rising while boosted (ms above the baseline)";
+        s.cutReasonValue = w.linkDelayMs;
+        s.cleanTicks = 0;
+        s.demandTicks = 0;
+        s.ticksSinceChange = 0;
+        return s.ceilingKbps;
     }
 
     // A standing queue (not counted during a hold: the queue built before the
@@ -258,9 +328,11 @@ int BitratePolicy::decide(State& s, const Window& in)
 
     if (s.inPlaceChanges) {
         // A busy scene may go past the user's bitrate, up to the boost ceiling
-        const bool boosting = s.demandTicks >= kDemandTicks && s.boostCeilingKbps > s.ceilingKbps &&
-                              s.currentKbps >= s.ceilingKbps;
-        const int limit = boosting ? s.boostCeilingKbps : s.ceilingKbps;
+        const int boostLimit = s.cautiousBoost ?
+                std::min(s.boostCeilingKbps, roundKbps(s.ceilingKbps * kCautiousBoostShare)) : s.boostCeilingKbps;
+        const bool boosting = s.demandTicks >= kDemandTicks && boostLimit > s.ceilingKbps &&
+                              s.currentKbps >= s.ceilingKbps && w.linkDelayMs < kLinkDelayBoostFlatMs;
+        const int limit = boosting ? boostLimit : s.ceilingKbps;
         if (s.cleanTicks < kFastCleanTicks || s.ticksSinceChange < kFastEveryTicks ||
                 s.currentKbps >= limit) {
             return s.currentKbps;
@@ -282,7 +354,8 @@ int BitratePolicy::decide(State& s, const Window& in)
         else {
             // Boosting a busy scene: small steps, since this is new ground. For a
             // minute after a cut it stops at the knee: the rate above just failed.
-            next = std::min(limit, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * kBoostStep)));
+            const double boostStep = s.cautiousBoost ? kCautiousBoostStep : kBoostStep;
+            next = std::min(limit, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * boostStep)));
             if (s.ticksSinceCut >= 0 && s.ticksSinceCut < kKneeRestTicks && s.capKbps > s.ceilingKbps) {
                 next = std::min(next, s.capKbps);
             }

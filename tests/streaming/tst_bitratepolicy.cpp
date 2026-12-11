@@ -126,8 +126,12 @@ private slots:
     {
         auto s = fresh();
         Window starved = win(0);
-        starved.unrecoverableFrames = 60;
+        starved.unrecoverableFrames = 20;
         QCOMPARE(step(s, starved), 71500);
+        // Every frame lost is a collapse: straight to the floor
+        auto c = fresh();
+        starved.unrecoverableFrames = 60;
+        QCOMPARE(step(c, starved), c.floorKbps);
         // A real outage (no packets) still never cuts
         auto t = fresh();
         Window outage = win(0, 0, 0, 0, true);
@@ -287,6 +291,71 @@ private slots:
         // Busy again: back up to the knee only, for a minute
         QCOMPARE(content(s, 0.8, 100), 81000);
         QCOMPARE(content(s, 0.8, 100), 90000);
+    }
+
+    static Window delayed(BitratePolicy::State& s, int linkDelayMs, double usedShare = 0.8)
+    {
+        Window w = win(60);
+        w.usedKbps = int(s.currentKbps * usedShare);
+        w.linkDelayMs = linkDelayMs;
+        return w;
+    }
+
+    // Seen at 90 Mbps over Wi-Fi: the round trip went from 30 to 150 ms, then
+    // nearly every frame was lost and the bitrate took 20 s to reach the floor
+    void aNetworkDelaySpikeCutsBelowTheUsersBitrateAtOnce()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        QCOMPARE(step(s, delayed(s, 120)), 51000);
+        QCOMPARE(QString(s.cutReason), QString("network delay spike (ms above the baseline)"));
+        QVERIFY(s.holdTicks > 0);
+        // Below the boost: 15% at once
+        auto t = boostable();
+        QCOMPARE(step(t, delayed(t, 60, 0.3)), 51000);
+    }
+
+    void aBoostBacksOffAtTheFirstRiseInDelay()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(step(s, delayed(s, 30)), 60000);
+        QCOMPARE(QString(s.cutReason), QString("network delay rising while boosted (ms above the baseline)"));
+        QCOMPARE(s.holdTicks, 0);
+        // And it does not boost again while the delay is up
+        for (int i = 0; i < 20; i++) step(s, delayed(s, 20));
+        QCOMPARE(s.currentKbps, 60000);
+        // Flat again: the boost resumes
+        QCOMPARE(content(s, 0.8, 12), 72500);
+    }
+
+    void aCollapseDropsStraightToTheFloor()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        Window w = win(0);
+        w.unrecoverableFrames = 40;
+        QCOMPARE(step(s, w), s.floorKbps);
+        QCOMPARE(QString(s.cutReason), QString("nearly every frame lost beyond repair (frames)"));
+        // Even during a hold
+        auto t = boostable();
+        sustainedLoss(t);
+        QVERIFY(t.holdTicks > 0);
+        QCOMPARE(step(t, w), t.floorKbps);
+        // A few frames lost beyond repair is not a collapse
+        auto u = boostable();
+        Window few = win(55);
+        few.unrecoverableFrames = 5;
+        QCOMPARE(step(u, few), 60000);
+    }
+
+    void wifiBoostsInSmallStepsToAQuarterMore()
+    {
+        auto s = boostable();
+        s.cautiousBoost = true;
+        QCOMPARE(content(s, 0.8, 6), 63000);
+        QCOMPARE(content(s, 0.8, 200), 75000);
     }
 
     void boostOffOrKeyframeHostsNeverGoAbove()

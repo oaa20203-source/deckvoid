@@ -5,11 +5,14 @@
 
 #include <Limelight.h>
 
+#include <QHostAddress>
+#include <QNetworkInterface>
 #include <QThread>
 #include <SDL.h>
 
 #include <algorithm>
 #include <climits>
+#include <cstring>
 #include <iterator>
 
 std::atomic<uint32_t> BitrateAdapter::s_Received{0};
@@ -35,6 +38,41 @@ constexpr uint64_t kOutageGapUs = 250000;
 constexpr uint64_t kKeyFrameAfterChangeUs = 200000;
 // Failed requests are retried after a wait that doubles up to this many windows (60 s)
 constexpr int kMaxRetryBackoffTicks = 120;
+// The uncongested control round trip is the lowest sample over this many windows (60 s)
+constexpr int kRttBaselineWindows = 120;
+// Packets arriving but no frame decoded for this many windows (2.5 s): the
+// stream is stuck waiting for a recovery frame that keeps getting lost. Ask for
+// a keyframe, and again at most this often.
+constexpr int kFrozenTicks = 5;
+constexpr int kFrozenRetryTicks = 6;
+
+// The kind of link the stream uses, from the local interface whose subnet holds
+// the host's address: "wifi", "wired" or "unknown"
+const char* linkKind(const QString& hostAddress)
+{
+    const QHostAddress host(hostAddress);
+    if (host.isNull()) {
+        return "unknown";
+    }
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+        if (!(iface.flags() & QNetworkInterface::IsUp) || (iface.flags() & QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
+            if (entry.prefixLength() > 0 && host.isInSubnet(entry.ip(), entry.prefixLength())) {
+                switch (iface.type()) {
+                case QNetworkInterface::Wifi:
+                    return "wifi";
+                case QNetworkInterface::Ethernet:
+                    return "wired";
+                default:
+                    return "unknown";
+                }
+            }
+        }
+    }
+    return "unknown";
+}
 }
 
 void BitrateAdapter::noteLossEvent(uint32_t lostFrames)
@@ -116,6 +154,12 @@ void BitrateAdapter::stop()
 void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
 {
     BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps);
+    const char* link = linkKind(computer->activeAddress.address());
+    state.cautiousBoost = strcmp(link, "wired") != 0;
+    uint32_t rttMins[kRttBaselineWindows];
+    std::fill(std::begin(rttMins), std::end(rttMins), UINT32_MAX);
+    int rttIndex = 0;
+    int frozenTicks = 0;
 
     NvHTTP http(computer);
     int64_t windowMins[kDelayBaselineWindows];
@@ -148,9 +192,10 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, busy scenes up to %d kbps, floor %d kbps, %d frames expected per %d ms)",
+                "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, busy scenes up to %d kbps, floor %d kbps, %d frames expected per %d ms, %s link%s)",
                 state.currentKbps, state.ceilingKbps, state.boostCeilingKbps, state.floorKbps,
-                state.expectedFramesPerWindow, BitratePolicy::kTickMs);
+                state.expectedFramesPerWindow, BitratePolicy::kTickMs, link,
+                state.cautiousBoost ? ", cautious boost" : "");
 
     while (!s_Stop) {
         for (int slept = 0; slept < BitratePolicy::kTickMs && !s_Stop; slept += 50) {
@@ -180,6 +225,31 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         // recovery frame still receives (dropped) packets, so it is not one
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
+
+        // The control link's round trip over its uncongested baseline: it rises
+        // with a Wi-Fi queue before video frames show any delay
+        uint32_t rtt = 0, rttVariance = 0;
+        if (LiGetEstimatedRttInfo(&rtt, &rttVariance) && rtt > 0) {
+            rttMins[rttIndex] = rtt;
+            rttIndex = (rttIndex + 1) % kRttBaselineWindows;
+            const uint32_t rttBaseline = *std::min_element(std::begin(rttMins), std::end(rttMins));
+            window.linkDelayMs = int(std::min<uint32_t>(rtt - std::min(rtt, rttBaseline), 60000));
+        }
+
+        // Stuck: packets arrive (no outage) but no frame has been decoded for
+        // 2.5 s. The recovery frame keeps getting lost; ask for a keyframe now
+        // rather than waiting for a frame to arrive whole first.
+        if (window.received == 0 && !window.outage) {
+            if (++frozenTicks >= kFrozenTicks && (frozenTicks - kFrozenTicks) % kFrozenRetryTicks == 0) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: no picture for %d ms while packets arrive; requesting a keyframe",
+                            frozenTicks * BitratePolicy::kTickMs);
+                LiRequestIdrFrameWithReason("client: no picture while packets arrive");
+            }
+        }
+        else {
+            frozenTicks = 0;
+        }
 
         // Does this host send a keyframe with every bitrate change? Watch the first changes.
         if (hostDeclaredInPlace) {
@@ -241,10 +311,10 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                 }
             }
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Adaptive bitrate: %d -> %d kbps%s (%u loss events, %u frames lost, longest %u, queue delay %d ms%s, "
-                        "host processing up to %.1f ms, %u frames using %d kbps, knee %d kbps, %s)",
+                        "Adaptive bitrate: %d -> %d kbps%s (%u loss events, %u frames lost, longest %u, queue delay %d ms, "
+                        "network delay +%d ms%s, host processing up to %.1f ms, %u frames using %d kbps, knee %d kbps, %s)",
                         previous, applied, applied != next ? " (host clamped the request)" : "",
-                        window.lossEvents, window.lostFrames, window.longestLossEvent, window.queueDelayMs,
+                        window.lossEvents, window.lostFrames, window.longestLossEvent, window.queueDelayMs, window.linkDelayMs,
                         window.outage ? ", outage" : "", windowMaxHostUs / 1000.0, window.received, window.usedKbps, state.capKbps,
                         state.inPlaceChanges ? "in-place host" : "keyframe host");
             if (applied > previous && applied > state.ceilingKbps) {
