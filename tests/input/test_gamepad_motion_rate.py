@@ -31,7 +31,9 @@ methods = "\n".join(block(source, marker) for marker in (
     "GamepadState*\nSdlInputHandler::findStateForGamepad(",
     "void SdlInputHandler::setMotionEventState(",
     "void SdlInputHandler::handleControllerSensorEvent(",
+    "Uint32 SdlInputHandler::motionKeepAliveTimerCallback(",
 ))
+keepalive = next(line for line in source.splitlines() if "kMotionKeepAliveMs =" in line)
 fixture = r'''
 #include <cassert>
 #include <cstdint>
@@ -49,6 +51,14 @@ constexpr int SDL_SENSOR_ACCEL = 1, SDL_SENSOR_GYRO = 2;
 constexpr uint8_t LI_MOTION_TYPE_ACCEL = 1, LI_MOTION_TYPE_GYRO = 2;
 using SDL_JoystickID = int32_t;
 using SDL_TimerID = int;
+using Uint32 = uint32_t;
+uint32_t fakeTicks = 0;
+uint32_t SDL_GetTicks() { return fakeTicks; }
+int timersAdded = 0;
+SDL_TimerID SDL_AddTimer(Uint32, Uint32 (*)(Uint32, void*), void*) { return ++timersAdded; }
+#define SDL_LOG_CATEGORY_APPLICATION 0
+#define SDL_LogWarn(category, ...) ((void)(category), std::printf(__VA_ARGS__), std::printf("\n"))
+@KEEPALIVE@
 struct SDL_GameController { bool enabled[3] = {}; };
 struct SDL_ControllerSensorEvent {
     uint32_t timestamp;
@@ -74,6 +84,8 @@ public:
     GamepadState* findStateForGamepad(SDL_JoystickID);
     void setMotionEventState(uint16_t, uint8_t, uint16_t);
     void handleControllerSensorEvent(SDL_ControllerSensorEvent*);
+    static Uint32 motionKeepAliveTimerCallback(Uint32 interval, void* param);
+    SDL_TimerID m_MotionKeepAliveTimer = 0;
 };
 @METHODS@
 int main() {
@@ -121,7 +133,7 @@ int main() {
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
-'''.replace("@STATE@", state).replace("@METHODS@", methods)
+'''.replace("@STATE@", state).replace("@METHODS@", methods).replace("@KEEPALIVE@", keepalive)
 
 with tempfile.TemporaryDirectory(prefix="moonlight-motion-") as directory:
     cpp = Path(directory) / "test.cpp"

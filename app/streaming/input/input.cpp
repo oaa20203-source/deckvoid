@@ -1,5 +1,5 @@
-#ifdef __APPLE__
 #include "streaming/latencyprobe.h"
+#ifdef __APPLE__
 #include "macrawmouse.h"
 #endif
 #include <Limelight.h>
