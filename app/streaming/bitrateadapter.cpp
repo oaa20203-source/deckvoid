@@ -5,6 +5,10 @@
 
 #include <Limelight.h>
 
+#ifdef Q_OS_DARWIN
+#include "macwifi.h"
+#endif
+
 #include <QHostAddress>
 #include <QNetworkInterface>
 #include <QThread>
@@ -45,6 +49,10 @@ constexpr int kRttBaselineWindows = 120;
 // a keyframe, and again at most this often.
 constexpr int kFrozenTicks = 5;
 constexpr int kFrozenRetryTicks = 6;
+// On Wi-Fi a boost may use this share of the link's transmit rate
+constexpr double kWifiBoostShare = 0.2;
+// and the rate is read again this often (5 s)
+constexpr int kWifiRateTicks = 10;
 
 // The kind of link the stream uses, from the local interface whose subnet holds
 // the host's address: "wifi", "wired" or "unknown"
@@ -155,12 +163,25 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 {
     BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps);
     const char* link = linkKind(computer->activeAddress.address());
-    // Wi-Fi: no boost (state.boostCeilingKbps = ceiling); unknown: a cautious one
-    if (strcmp(link, "wifi") == 0) {
-        state.boostCeilingKbps = state.ceilingKbps;
+    // Wi-Fi: the boost limit follows the link speed (20% of it: a 300 Mbps,
+    // 40 MHz link choked at 63-75 Mbps), or no boost when the speed is unknown;
+    // unknown links: a cautious one
+    const bool wifi = strcmp(link, "wifi") == 0;
+    int userBoostCeilingKbps = state.boostCeilingKbps;  // lowered when the host clamps or refuses
+    auto wifiBoostCeiling = [&]() {
+        int rateMbps = 0;
+#ifdef Q_OS_DARWIN
+        rateMbps = macWifiTransmitRateMbps();
+#endif
+        return std::min(userBoostCeilingKbps,
+                        std::max(state.ceilingKbps, BitratePolicy::roundKbps(rateMbps * 1000 * kWifiBoostShare)));
+    };
+    if (wifi) {
+        state.boostCeilingKbps = wifiBoostCeiling();
+        state.cautiousBoost = true;
     }
-    state.cautiousBoost = strcmp(link, "unknown") == 0;
-    if (state.cautiousBoost) {
+    if (strcmp(link, "unknown") == 0) {
+        state.cautiousBoost = true;
         state.boostCeilingKbps = std::min(state.boostCeilingKbps,
                                           BitratePolicy::roundKbps(state.ceilingKbps * 1.25));
     }
@@ -204,7 +225,8 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                 "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, busy scenes up to %d kbps, floor %d kbps, %d frames expected per %d ms, %s link%s)",
                 state.currentKbps, state.ceilingKbps, state.boostCeilingKbps, state.floorKbps,
                 state.expectedFramesPerWindow, BitratePolicy::kTickMs, link,
-                strcmp(link, "wifi") == 0 ? ", no boost" : state.cautiousBoost ? ", cautious boost" : "");
+                wifi ? (state.boostCeilingKbps > state.ceilingKbps ? ", boost limited by Wi-Fi speed" : ", no boost (Wi-Fi speed)") :
+                state.cautiousBoost ? ", cautious boost" : "");
 
     while (!s_Stop) {
         for (int slept = 0; slept < BitratePolicy::kTickMs && !s_Stop; slept += 50) {
@@ -234,6 +256,16 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         // recovery frame still receives (dropped) packets, so it is not one
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
+
+        // The Wi-Fi link speed changes as the Mac moves or the air gets busy
+        if (wifi && state.tick % kWifiRateTicks == 0) {
+            const int limit = wifiBoostCeiling();
+            if (limit != state.boostCeilingKbps) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: Wi-Fi speed changed; busy scenes up to %d kbps", limit);
+                state.boostCeilingKbps = limit;
+            }
+        }
 
         // How hard the host's encoder works: asked only where a boost is possible
         if (state.inPlaceChanges && state.boostCeilingKbps > state.ceilingKbps &&
@@ -324,6 +356,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             if (applied < next) {
                 // The host clamped it: never ramp past what it accepts
                 state.boostCeilingKbps = std::min(state.boostCeilingKbps, std::max(applied, previous));
+                userBoostCeilingKbps = std::min(userBoostCeilingKbps, state.boostCeilingKbps);
                 if (applied < state.ceilingKbps) {
                     state.capKbps = std::min(state.capKbps, applied);
                     state.ceilingKbps = std::min(state.ceilingKbps, applied);
@@ -354,6 +387,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             if (next > previous && next > state.ceilingKbps && previous >= state.ceilingKbps) {
                 // A busy-scene boost the host will not take: boost no further
                 state.boostCeilingKbps = previous;
+                userBoostCeilingKbps = previous;
             }
             else if (next > previous) {
                 state.capKbps = state.ceilingKbps = state.boostCeilingKbps = previous;

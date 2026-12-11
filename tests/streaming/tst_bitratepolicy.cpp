@@ -395,6 +395,17 @@ private slots:
         QCOMPARE(t.currentKbps, 66000);
     }
 
+    void aLowerBoostLimitBringsTheBitrateDownAtOnce()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        s.boostCeilingKbps = 70000;
+        QCOMPARE(content(s, 0.8, 1), 70000);
+        QCOMPARE(QString(s.cutReason), QString("boost limit lowered (kbps)"));
+        QCOMPARE(s.holdTicks, 0);
+    }
+
     void boostOffOrKeyframeHostsNeverGoAbove()
     {
         auto off = boostable(0);

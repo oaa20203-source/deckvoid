@@ -317,6 +317,14 @@ int BitratePolicy::decide(State& s, const Window& in)
         return s.currentKbps;
     }
 
+    // The boost limit came down (the Wi-Fi got slower): back under it at once
+    if (s.currentKbps > s.ceilingKbps && s.currentKbps > s.boostCeilingKbps) {
+        s.cutReason = "boost limit lowered (kbps)";
+        s.cutReasonValue = s.boostCeilingKbps;
+        s.ticksSinceChange = 0;
+        return std::max(s.ceilingKbps, s.boostCeilingKbps);
+    }
+
     // Above the user's bitrate, lighter content hands the boost back
     if (s.inPlaceChanges && s.currentKbps > s.ceilingKbps && s.lightTicks >= kLightTicks &&
             s.ticksSinceChange >= kFastEveryTicks) {
