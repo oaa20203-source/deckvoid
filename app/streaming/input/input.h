@@ -174,6 +174,7 @@ private:
         KeyComboQuitAndExit,
         KeyComboToggleKeyboardGrab,
         KeyComboToggleTimingGraph,
+        KeyComboLatencyProbe,
         KeyComboQuickMenu,
         KeyComboMax
     };

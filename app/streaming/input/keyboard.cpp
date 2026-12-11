@@ -1,3 +1,4 @@
+#include "streaming/latencyprobe.h"
 #include "streaming/session.h"
 
 #include <Limelight.h>
@@ -84,6 +85,10 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 
         Session::get()->getOverlayManager().setTimingGraphState(
             !Session::get()->getOverlayManager().isTimingGraphEnabled());
+        break;
+
+    case KeyComboLatencyProbe:
+        LatencyProbe::start();
         break;
 
     case KeyComboToggleMouseMode:

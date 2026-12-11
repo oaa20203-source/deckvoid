@@ -1,4 +1,5 @@
 #ifdef __APPLE__
+#include "streaming/latencyprobe.h"
 #include "macrawmouse.h"
 #endif
 #include <Limelight.h>
@@ -163,6 +164,11 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleTimingGraph].keyCode = SDLK_f;
     m_SpecialKeyCombos[KeyComboToggleTimingGraph].scanCode = SDL_SCANCODE_F;
     m_SpecialKeyCombos[KeyComboToggleTimingGraph].enabled = true;
+
+    m_SpecialKeyCombos[KeyComboLatencyProbe].keyCombo = KeyComboLatencyProbe;
+    m_SpecialKeyCombos[KeyComboLatencyProbe].keyCode = SDLK_p;
+    m_SpecialKeyCombos[KeyComboLatencyProbe].scanCode = SDL_SCANCODE_P;
+    m_SpecialKeyCombos[KeyComboLatencyProbe].enabled = LatencyProbe::enabled();
 
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);

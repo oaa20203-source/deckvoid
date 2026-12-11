@@ -1,6 +1,7 @@
 // Nasty hack to avoid conflict between AVFoundation and
 // libavutil both defining AVMediaType
 #define AVMediaType AVMediaType_FFmpeg
+#include "streaming/latencyprobe.h"
 #include "vt.h"
 #include "pacer/pacer.h"
 #include "ivrrframepresenter.h"
@@ -692,6 +693,21 @@ public:
     void renderFrameIntoDrawable(AVFrame* frame, id<CAMetalDrawable> drawable,
                                  const CapturePresentObserver& observer)
     { @autoreleasepool {
+        // Probe to screen test mode: look for the host's white corner block
+        if (LatencyProbe::enabled() && LatencyProbe::state().waiting.load(std::memory_order_relaxed) &&
+                frame->format == AV_PIX_FMT_VIDEOTOOLBOX && frame->data[3] != nullptr) {
+            CVPixelBufferRef pixels = (CVPixelBufferRef)frame->data[3];
+            const OSType type = CVPixelBufferGetPixelFormatType(pixels);
+            if ((type == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                 type == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) &&
+                    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+                LatencyProbe::checkFrame((const uint8_t*)CVPixelBufferGetBaseAddressOfPlane(pixels, 0),
+                                         CVPixelBufferGetBytesPerRowOfPlane(pixels, 0),
+                                         (int)CVPixelBufferGetWidthOfPlane(pixels, 0),
+                                         (int)CVPixelBufferGetHeightOfPlane(pixels, 0));
+                CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+            }
+        }
         auto commandBuffer = encodeFrameIntoDrawable(frame, drawable);
         if (commandBuffer == nullptr) {
             return;
