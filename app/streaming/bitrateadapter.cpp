@@ -224,8 +224,8 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
     // omar_apollo hosts say up front whether a change costs a keyframe (host item 17)
     {
-        bool wireBudget = false, inPlace = false, runningTotals = false;
-        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals)) {
+        bool wireBudget = false, inPlace = false, runningTotals = false, gamepadLatest = false;
+        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals, &gamepadLatest)) {
             hostHasAbrStatus = true;
             // Mouse as running totals, unsequenced (agreed with the host);
             // INK_RUNNING_TOTALS=0 keeps the old reliable mouse packets
@@ -233,6 +233,11 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host input_running_totals: %s%s",
                         runningTotals ? "yes" : "no", (runningTotals && totalsOff) ? " (off by INK_RUNNING_TOTALS=0)" : "");
             LiSetInputRunningTotals(runningTotals && !totalsOff);
+            // Gamepad as latest state, unsequenced; INK_GAMEPAD_LATEST=0 keeps the old packets
+            const bool gamepadOff = qgetenv("INK_GAMEPAD_LATEST") == "0";
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host input_gamepad_latest: %s%s",
+                        gamepadLatest ? "yes" : "no", (gamepadLatest && gamepadOff) ? " (off by INK_GAMEPAD_LATEST=0)" : "");
+            LiSetInputGamepadLatest(gamepadLatest && !gamepadOff);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: host capabilities: wire_budget=%d in_place=%d", wireBudget, inPlace);
             if (inPlace) {

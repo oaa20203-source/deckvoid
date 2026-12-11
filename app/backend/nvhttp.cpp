@@ -688,7 +688,7 @@ NvHTTP::getClipboard(int timeoutMs)
 }
 
 bool
-NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace, bool* runningTotals)
+NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace, bool* runningTotals, bool* gamepadLatest)
 {
     try {
         const QString response = openConnectionToString(m_BaseUrlHttps, "api/abr/capabilities", nullptr,
@@ -703,6 +703,9 @@ NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace, bool*
         *inPlace = features.contains(QJsonValue("runtime_bitrate_in_place"));
         if (runningTotals != nullptr) {
             *runningTotals = features.contains(QJsonValue("input_running_totals"));
+        }
+        if (gamepadLatest != nullptr) {
+            *gamepadLatest = features.contains(QJsonValue("input_gamepad_latest"));
         }
         return true;
     } catch (const std::exception&) {
