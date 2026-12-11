@@ -28,6 +28,8 @@
 // - A collapse (half or more of a window's expected frames lost beyond repair)
 //   drops straight to the floor, even during a hold.
 // - A cut is 15%, and remembers 90% of the bitrate that failed (the knee).
+// - The floor is 45 Mbps when the user's bitrate is 45 Mbps or more; below that,
+//   35% of it (at least 8 Mbps).
 // - For 2 s after a cut, loss is ignored (not even counted toward a repeat): frames
 //   encoded at the old bitrate are still in flight. The losses behind a cut are not
 //   counted toward the next one either. At the floor, nothing more happens.

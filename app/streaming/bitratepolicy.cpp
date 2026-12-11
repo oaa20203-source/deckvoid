@@ -63,6 +63,9 @@ constexpr double kBoostReleaseStep = 0.9;
 // Never go below this share of the user's bitrate, or below 10 Mbps
 constexpr double kFloorShare = 0.35;
 constexpr int kAbsoluteFloorKbps = 8000; // the Deck profile floor (host CR 7)
+// The user asked never to go below 45 Mbps while their bitrate is at least that;
+// a bitrate set lower by hand keeps the share-based floor
+constexpr int kComfortFloorKbps = 45000;
 }
 
 int BitratePolicy::roundKbps(double kbps)
@@ -78,7 +81,8 @@ BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startK
     // A device profile can start below the ceiling (host CR 7); the ramp takes it up
     s.currentKbps = (startKbps > 0) ? std::min(startKbps, ceilingKbps) : ceilingKbps;
     s.capKbps = ceilingKbps;
-    s.floorKbps = std::min(ceilingKbps, std::max(kAbsoluteFloorKbps, roundKbps(ceilingKbps * kFloorShare)));
+    s.floorKbps = ceilingKbps >= kComfortFloorKbps ? kComfortFloorKbps :
+                  std::min(ceilingKbps, std::max(kAbsoluteFloorKbps, roundKbps(ceilingKbps * kFloorShare)));
     s.expectedFramesPerWindow = std::max(0, fps) * kTickMs / 1000;
     s.capLiftWaitTicks = kSlowKneeProbeTicks;
     s.rampWaitTicks = kSlowCleanTicks;

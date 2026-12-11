@@ -57,7 +57,10 @@ private slots:
         auto s = fresh();
         QCOMPARE(s.currentKbps, 84000);
         QCOMPARE(s.capKbps, 84000);
-        QCOMPARE(s.floorKbps, 29500);
+        QCOMPARE(s.floorKbps, 45000);   // never below 45 Mbps at the user's 84 Mbps
+        // A bitrate set below 45 Mbps by hand keeps 35% of it as the floor
+        QCOMPARE(BitratePolicy::initial(30000, 120).floorKbps, 10500);
+        QCOMPARE(BitratePolicy::initial(45000, 120).floorKbps, 45000);
         QCOMPARE(s.expectedFramesPerWindow, 60);
     }
 
@@ -186,7 +189,7 @@ private slots:
         for (int i = 0; i < 20; i++) {
             step(s, win(30, 2, 10));
         }
-        QCOMPARE(s.currentKbps, 29500);
+        QCOMPARE(s.currentKbps, 45000);
         QCOMPARE(s.capLiftWaitTicks, wait);
         QCOMPARE(s.cutsSinceReset, 0);
     }
@@ -518,7 +521,7 @@ private slots:
         for (int i = 0; i < 60; i++) {
             step(s, win(30, 2, 10));
         }
-        QCOMPARE(s.currentKbps, 29500);
+        QCOMPARE(s.currentKbps, 45000);
         QVERIFY(s.capKbps >= s.floorKbps);
     }
 
