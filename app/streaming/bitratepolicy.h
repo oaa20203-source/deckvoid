@@ -46,7 +46,9 @@
 //   the user's. A return that fails within 2 min rests at the knee (90% of the
 //   rate that failed) for 1 minute, doubling with each failure in a row (up to
 //   8 minutes); the clean time before a return doubles too (3, 6, 12 s), and
-//   later returns climb in halves of the gap instead of one jump. Two minutes
+//   later returns climb in halves of the gap instead of one jump. Two failures
+//   at the top rate in one stream lower the top to 93% of it for the rest of
+//   the stream (it can be lowered again, never below the floor). Two minutes
 //   held at the user's bitrate reset this. (Host advice: the encoder settles
 //   in a few hundred ms; avoid up-down-up within seconds.)
 // - Host send stalls (its socket buffer full past a retry: the Wi-Fi card
@@ -125,6 +127,9 @@ public:
         int kneeRestTicks = 0;          // in-place: windows left resting at the knee
         int failedReturns = 0;          // in-place: returns to the user's bitrate that failed in a row
         int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
+        int topFailures = 0;            // cuts at the top rate this stream
+        int topFailuresToLower = 2;     // that many lower the top (0: never; tests of the knee rest)
+        bool loweredCeiling = false;    // the top was lowered this stream (busy scenes stay under it)
         // Why the last decide() cut, for the log (host item 18); "" when it did not
         const char* cutReason = "";
         int cutReasonValue = 0;         // the value that crossed the line (events, ms or frames)

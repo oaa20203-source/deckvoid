@@ -519,9 +519,26 @@ private slots:
         QVERIFY(s.currentKbps < 60000);
     }
 
+    // 2026-12-11 benchmark: 60 Mbps failed every time and 58.5 never; a knee
+    // rest only delayed the next failure. Two failures at the top lower it.
+    void twoFailuresAtTheTopLowerItForTheStream()
+    {
+        auto s = fresh(60000, 120, true);
+        sustainedLoss(s);                     // failure 1 at 60
+        QCOMPARE(s.ceilingKbps, 60000);
+        clean(s, 400);                        // long clean: back at 60, failures reset
+        QCOMPARE(s.currentKbps, 60000);
+        sustainedLoss(s);                     // failure 2 at 60
+        QCOMPARE(s.ceilingKbps, 56000);
+        QVERIFY(s.loweredCeiling);
+        clean(s, 2000);
+        QVERIFY(s.currentKbps <= 56000);      // never back to 60 this stream
+    }
+
     void aFailedReturnRestsAtTheKnee()
     {
         auto s = fresh(84000, 120, true);
+        s.topFailuresToLower = 0;  // the knee rest alone
         sustainedLoss(s);
         clean(s, 6);
         QCOMPARE(s.currentKbps, 84000);
@@ -545,6 +562,7 @@ private slots:
     void failedReturnsWaitLongerAndClimbInSteps()
     {
         auto s = fresh(84000, 120, true);
+        s.topFailuresToLower = 0;  // the knee rest alone
         sustainedLoss(s);                     // 71500
         QCOMPARE(clean(s, 6), 84000);         // first return: one jump after 3 s
         clean(s, 4);

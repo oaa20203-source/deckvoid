@@ -408,7 +408,13 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
         const int previous = state.currentKbps;
         const BitratePolicy::State beforeDecision = state;
+        const int topBefore = state.ceilingKbps;
         const int next = BitratePolicy::decide(state, window);
+        if (state.ceilingKbps < topBefore && state.loweredCeiling) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Adaptive bitrate: %d kbps failed twice at the top this stream; top lowered to %d kbps",
+                        topBefore, state.ceilingKbps);
+        }
         if (next == previous) {
             continue;
         }

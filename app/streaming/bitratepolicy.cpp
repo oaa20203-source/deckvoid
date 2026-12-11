@@ -36,6 +36,7 @@ constexpr int kFastEveryTicks = 6;          // at most every 3 s
 constexpr int kRestoreFailTicks = 240;
 constexpr int kKneeRestTicks = 120;         // then rest at the knee for 1 min
 constexpr int kMaxKneeRestTicks = 960;      // doubling per failure in a row, up to 8 min
+constexpr double kTopLowerShare = 0.93;
 constexpr int kReturnResetTicks = 240;      // 2 min held at the user's bitrate resets the failures
 
 // Keyframe hosts: every change costs a keyframe, so few and large steps
@@ -84,9 +85,22 @@ constexpr int kComfortFloorKbps = 45000;
 }
 
 namespace {
-// A cut within 30 s of going back to the user's bitrate: that return failed
+// A cut within 2 min of going back to the user's bitrate: that return failed.
+// Two failures at the top rate in one stream lower the top for the rest of
+// it (2026-12-11: 60 Mbps failed every time, 58.5 never; the knee rest only
+// delayed the next failure)
 void noteCutAfterReturn(BitratePolicy::State& s)
 {
+    if (s.currentKbps >= s.ceilingKbps * 97 / 100) {
+        if (s.topFailuresToLower > 0 && ++s.topFailures >= s.topFailuresToLower) {
+            const int lowered = std::max(s.floorKbps, BitratePolicy::roundKbps(s.ceilingKbps * kTopLowerShare));
+            if (lowered < s.ceilingKbps) {
+                s.ceilingKbps = lowered;
+                s.loweredCeiling = true;
+            }
+            s.topFailures = 0;
+        }
+    }
     if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
         s.failedReturns++;
         s.kneeRestTicks = std::min(kMaxKneeRestTicks, kKneeRestTicks << std::min(s.failedReturns - 1, 3));
@@ -389,6 +403,10 @@ int BitratePolicy::decide(State& s, const Window& in)
                 std::min(s.boostCeilingKbps, roundKbps(s.ceilingKbps * kCautiousBoostShare)) : s.boostCeilingKbps;
         if (s.boostMemoryKbps > 0) {
             boostLimit = std::min(boostLimit, s.boostMemoryKbps);
+        }
+        if (s.loweredCeiling) {
+            // The link failed twice at the old top: busy scenes stay under it too
+            boostLimit = std::min(boostLimit, s.ceilingKbps);
         }
         const bool boosting = s.demandTicks >= kDemandTicks && boostLimit > s.ceilingKbps &&
                               s.currentKbps >= s.ceilingKbps && w.linkDelayMs < kLinkDelayBoostFlatMs;
