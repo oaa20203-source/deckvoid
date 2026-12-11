@@ -121,6 +121,7 @@ Item {
     // again by itself (up to 3 times in 2 minutes) instead of returning to
     // the app list. Decided here, done once the old session is torn down.
     property bool autoResumePending: false
+    property int autoResumeDelayMs: 0
     property int autoResumeCount: 0
     property double autoResumeWindowStart: 0
 
@@ -129,7 +130,11 @@ Item {
         startSessionTimer.stop()
         launchWarningText = ""
 
-        if (!quitAfter && !quitting && session && session.shouldAutoResume()) {
+        // A rejoin that could not reach the host yet (the network is still
+        // coming back) is tried again too, within the same 3-in-2-minutes limit
+        const rejoinFailed = autoResumeCount > 0 && session && session.failedBeforeStreaming()
+        if (!quitAfter && !quitting && session &&
+                (session.shouldAutoResume() || (rejoinFailed && session.autoResumeEnabled()))) {
             const now = Date.now()
             if (now - autoResumeWindowStart > 120000) {
                 autoResumeWindowStart = now
@@ -138,6 +143,7 @@ Item {
             if (autoResumeCount < 3) {
                 autoResumeCount++
                 autoResumePending = true
+                autoResumeDelayMs = rejoinFailed ? 2000 : 0
                 streamSegueErrorDialog.text = ""
                 stageText = qsTr("Connection dropped, rejoining %1...").arg(appName)
                 launchUiVisible = true
@@ -177,23 +183,35 @@ Item {
         }
     }
 
-    function sessionReadyForDeletion()
-    {
-        if (autoResumePending) {
-            autoResumePending = false
+    property Session autoResumeNextSession: null
+    Timer {
+        id: autoResumeTimer
+        repeat: false
+        onTriggered: {
             const next = Qt.createComponent("StreamSegue.qml").createObject(stackView, {
                 "appName": appName,
                 "artwork": artwork,
                 "artworkModel": artworkModel,
                 "appId": appId,
-                "session": session.createResumeSession(),
+                "session": autoResumeNextSession,
                 "isResume": true,
                 "autoResumeCount": autoResumeCount,
                 "autoResumeWindowStart": autoResumeWindowStart
             })
+            autoResumeNextSession = null
+            stackView.replace(segue, next)
+        }
+    }
+
+    function sessionReadyForDeletion()
+    {
+        if (autoResumePending) {
+            autoResumePending = false
+            autoResumeNextSession = session.createResumeSession()
             session = null
             gc()
-            stackView.replace(segue, next)
+            autoResumeTimer.interval = Math.max(1, autoResumeDelayMs)
+            autoResumeTimer.start()
             return
         }
         // Garbage collect the Session object since it's pretty heavyweight

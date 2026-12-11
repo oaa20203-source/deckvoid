@@ -136,6 +136,10 @@ public:
     Q_INVOKABLE bool shouldAutoResume() const;
     // A new session for the same host and game, for auto-resume
     Q_INVOKABLE Session* createResumeSession();
+    // True when the session ended before any video started (a rejoin that
+    // could not reach the host yet): the GUI retries a rejoin after a pause
+    Q_INVOKABLE bool autoResumeEnabled() const { return qgetenv("INK_AUTO_RESUME") != "0"; }
+    Q_INVOKABLE bool failedBeforeStreaming() const { return m_UnexpectedTermination && m_StreamStartedMs == 0; }
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
