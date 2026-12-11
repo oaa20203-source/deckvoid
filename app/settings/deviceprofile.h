@@ -54,7 +54,8 @@ struct DeviceProfile
 #ifdef Q_OS_DARWIN
         else {
             p.ceilingKbps = 55000;
-            p.startKbps = 45000;
+            // Starts at the user's bitrate: the adaptive bitrate backs off only
+            // for sustained loss or queueing
         }
 #endif
         return p;

@@ -10,8 +10,10 @@
 // - Loss is counted in loss events (one gap in the frame numbers, however many
 //   frames it spans), not in frames: every frame discarded while waiting for a
 //   recovery frame belongs to the same event.
-// - An isolated loss event does not cut. Loss events that repeat within 5 s do:
-//   the link is losing at this rate.
+// - Only sustained loss cuts: loss in 3 of the last 4 windows (2 s), or 4 loss
+//   events within them. An isolated loss, even a few close together, is answered
+//   by the recovery frame alone: a busy scene's bigger frames are the likeliest
+//   to lose a packet, and cutting for that lowered the bitrate when demand rose.
 // - A standing queue cuts even without loss: every frame of 3 windows in a row
 //   (1.5 s) arrived 25 ms or more later than the uncongested baseline, or 2 windows
 //   in a row 100 ms or more later.
@@ -30,9 +32,9 @@
 // Stepping up depends on the host (BitrateAdapter finds out by watching for a
 // keyframe after each change):
 // - In-place hosts change the bitrate on the next frame without a keyframe, so
-//   steps are cheap: +4% after 2 clean seconds, at most every 3 s, and +1.5% once
-//   within 5% of the knee or above it. For 2 minutes after a cut they stop at the
-//   knee instead of re-probing the rate that just failed (host R14).
+//   recovery is one step: after 3 clean seconds the bitrate goes straight back to
+//   the user's. Only if that fails again within 30 s does it rest at the knee
+//   (90% of the rate that failed) for a minute before trying again.
 // - Hosts that send a keyframe with every change (and hosts not yet identified)
 //   get few, large steps: the first step after a cut waits for 30 clean seconds,
 //   then +15% at most every 9 s up to the knee; a step under 4% is skipped. Above
@@ -43,10 +45,10 @@
 // The user's bitrate is the ceiling: the stream starts there. Busy scenes can go
 // above it (in-place hosts only, where a change costs no keyframe):
 // - Demand is how much of the current bitrate the encoded frames actually use.
-//   A scene that keeps using 70% or more of it for 1.5 s, on a clean link, may
-//   step past the ceiling, +8% every 3 s, up to the boost ceiling (the user's
+//   A scene that keeps using 60% or more of it for 1.5 s, on a clean link, may
+//   step past the ceiling, +10% every 3 s, up to the boost ceiling (the user's
 //   bitrate plus the boost they chose; 0% turns it off).
-// - When the content gets lighter (under 45% used for 10 s) it steps back toward
+// - When the content gets lighter (under 35% used for 10 s) it steps back toward
 //   the ceiling, 10% every 3 s. That is not a cut: no knee, no hold.
 // - Loss and queueing above the ceiling cut as they do anywhere else.
 class BitratePolicy
@@ -85,6 +87,9 @@ public:
         int rampWaitTicks = 0;          // clean windows needed before the next step up
         int capLiftWaitTicks = 0;       // keyframe hosts: clean windows before probing past the knee
         int cutsSinceReset = 0;         // cuts since the stream last held the ceiling
+        uint32_t lossWindows[4] = {};   // loss events in each of the last 4 windows (2 s)
+        int ticksSinceRestore = -1;     // in-place: windows since the jump back to the ceiling
+        int kneeRestTicks = 0;          // in-place: windows left resting at the knee
         int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
         // Why the last decide() cut, for the log (host item 18); "" when it did not
         const char* cutReason = "";

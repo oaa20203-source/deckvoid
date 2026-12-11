@@ -7,8 +7,10 @@ namespace {
 constexpr uint32_t kMinFramesPerWindow = 10;
 // A window is "full" (can count as clean) when it carried this share of the expected frames
 constexpr double kFullWindowShare = 0.5;
-// Loss events this many windows apart or closer are "repeated" (5 s)
-constexpr uint32_t kRepeatLossTicks = 10;
+// Sustained loss over the last 4 windows (2 s): loss in 3 of them, or 4 events
+constexpr int kLossHistoryTicks = 4;
+constexpr int kSustainedLossWindows = 3;
+constexpr uint32_t kSustainedLossEvents = 4;
 // One loss event spanning this much video (a third of a second) is an outage, not
 // congestion, unless the link is also queueing (then recoveries are just slow)
 constexpr int kOutageLossMs = 333;
@@ -25,13 +27,11 @@ constexpr double kCapFactor = 0.9;
 // Windows after a cut or an outage during which loss is ignored (2 s)
 constexpr int kHoldTicks = 4;
 
-// In-place hosts: cheap, frequent, small steps
-constexpr int kFastCleanTicks = 4;          // 2 s clean
+// In-place hosts: a change costs nothing, so recovery is one step back
+constexpr int kFastCleanTicks = 6;          // 3 s clean
 constexpr int kFastEveryTicks = 6;          // at most every 3 s
-constexpr double kFastStep = 1.04;
-constexpr double kFastStepNearKnee = 1.015;
-constexpr double kNearKneeShare = 0.95;
-constexpr int kInPlaceKneeRestTicks = 240;  // 2 min after a cut before passing the knee
+constexpr int kRestoreFailTicks = 60;       // a cut within 30 s of going back failed the restore
+constexpr int kKneeRestTicks = 120;         // then rest at the knee for 1 min
 
 // Keyframe hosts: every change costs a keyframe, so few and large steps
 constexpr int kSlowCleanTicks = 20;         // 10 s
@@ -45,10 +45,10 @@ constexpr int kSlowKneeProbeMaxTicks = 2400; // 20 min
 
 // Busy scenes (in-place hosts): content demand is the share of the current
 // bitrate the received frames used
-constexpr int kDemandUsedPct = 70;
+constexpr int kDemandUsedPct = 60;
 constexpr int kDemandTicks = 3;             // 1.5 s of busy content
-constexpr double kBoostStep = 1.08;
-constexpr int kLightUsedPct = 45;
+constexpr double kBoostStep = 1.10;
+constexpr int kLightUsedPct = 35;
 constexpr int kLightTicks = 20;             // 10 s of light content
 constexpr double kBoostReleaseStep = 0.9;
 
@@ -115,6 +115,12 @@ int BitratePolicy::decide(State& s, const Window& in)
     if (s.ticksSinceCut >= 0) {
         s.ticksSinceCut++;
     }
+    if (s.ticksSinceRestore >= 0) {
+        s.ticksSinceRestore++;
+    }
+    if (s.kneeRestTicks > 0) {
+        s.kneeRestTicks--;
+    }
     const bool holding = s.holdTicks > 0;
     if (holding) {
         s.holdTicks--;
@@ -143,18 +149,25 @@ int BitratePolicy::decide(State& s, const Window& in)
     const bool queueing = s.queueingTicks >= kQueueDelayTrendTicks ||
                           s.severeQueueingTicks >= kQueueDelaySevereTicks;
 
-    // Repeated loss events. Loss during the hold is ignored entirely: frames
-    // encoded at the old bitrate are still in flight.
+    // Sustained loss over the last 2 s. Loss during the hold is ignored entirely:
+    // frames encoded at the old bitrate are still in flight.
+    for (int i = kLossHistoryTicks - 1; i > 0; i--) {
+        s.lossWindows[i] = s.lossWindows[i - 1];
+    }
+    s.lossWindows[0] = holding ? 0 : w.lossEvents;
+    int lossyWindows = 0;
+    uint32_t recentLossEvents = 0;
+    for (int i = 0; i < kLossHistoryTicks; i++) {
+        lossyWindows += s.lossWindows[i] > 0 ? 1 : 0;
+        recentLossEvents += s.lossWindows[i];
+    }
     bool repeatedLoss = false;
-    int lossGapMs = 0;
     if (w.lossEvents > 0) {
         s.cleanTicks = 0;
         if (!holding) {
-            repeatedLoss = w.lossEvents >= 2 ||
-                           (s.lastLossEventTick != 0 && s.tick - s.lastLossEventTick <= kRepeatLossTicks);
-            if (s.lastLossEventTick != 0) {
-                lossGapMs = (int)(s.tick - s.lastLossEventTick) * kTickMs;
-            }
+            repeatedLoss = lossFromUnrecoverable ||
+                           lossyWindows >= kSustainedLossWindows ||
+                           recentLossEvents >= kSustainedLossEvents;
             s.lastLossEventTick = s.tick;
         }
     }
@@ -174,13 +187,13 @@ int BitratePolicy::decide(State& s, const Window& in)
             s.cutReason = "frames lost beyond repair while waiting for recovery";
             s.cutReasonValue = (int)w.unrecoverableFrames;
         }
-        else if (repeatedLoss && w.lossEvents >= 2) {
-            s.cutReason = "loss events in one window";
-            s.cutReasonValue = (int)w.lossEvents;
+        else if (repeatedLoss && recentLossEvents >= kSustainedLossEvents) {
+            s.cutReason = "loss events in 2 s";
+            s.cutReasonValue = (int)recentLossEvents;
         }
         else if (repeatedLoss) {
-            s.cutReason = "loss event soon after the last one (ms apart)";
-            s.cutReasonValue = lossGapMs;
+            s.cutReason = "windows with loss out of the last 4";
+            s.cutReasonValue = lossyWindows;
         }
         else if (s.severeQueueingTicks >= kQueueDelaySevereTicks) {
             s.cutReason = "severe standing queue (ms above the baseline)";
@@ -195,6 +208,12 @@ int BitratePolicy::decide(State& s, const Window& in)
         s.ticksSinceCut = 0;
         // The losses behind this cut are spent: the next one starts a new count
         s.lastLossEventTick = 0;
+        for (auto& events : s.lossWindows) events = 0;
+        // Going back to the user's bitrate failed again soon: rest at the knee
+        if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
+            s.kneeRestTicks = kKneeRestTicks;
+        }
+        s.ticksSinceRestore = -1;
         s.queueingTicks = 0;
         s.severeQueueingTicks = 0;
         s.rampWaitTicks = kSlowCleanTicksAfterCut;
@@ -246,25 +265,33 @@ int BitratePolicy::decide(State& s, const Window& in)
                 s.currentKbps >= limit) {
             return s.currentKbps;
         }
-        // Shortly after a cut, the knee is a ceiling: the rate above it just failed
-        const bool kneeResting = s.ticksSinceCut >= 0 && s.ticksSinceCut < kInPlaceKneeRestTicks &&
-                                 s.capKbps > 0 && s.capKbps < limit;
-        if (kneeResting && s.currentKbps >= s.capKbps) {
-            return s.currentKbps;
+        int next;
+        if (s.currentKbps < s.ceilingKbps) {
+            // Recovering from a cut: straight back to the user's bitrate, or to
+            // the knee while resting after a failed return
+            next = s.kneeRestTicks > 0 ? std::min(s.ceilingKbps, s.capKbps) : s.ceilingKbps;
+            if (next <= s.currentKbps) {
+                return s.currentKbps;
+            }
+            if (next >= s.ceilingKbps) {
+                s.ticksSinceRestore = 0;
+                s.cutsSinceReset = 0;
+                s.capLiftWaitTicks = kSlowKneeProbeTicks;
+            }
         }
-        const double step = boosting ? kBoostStep :
-                            s.currentKbps < s.capKbps * kNearKneeShare ? kFastStep : kFastStepNearKnee;
-        int next = std::min(limit, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * step)));
-        if (kneeResting) {
-            next = std::min(next, s.capKbps);
+        else {
+            // Boosting a busy scene: small steps, since this is new ground. For a
+            // minute after a cut it stops at the knee: the rate above just failed.
+            next = std::min(limit, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * kBoostStep)));
+            if (s.ticksSinceCut >= 0 && s.ticksSinceCut < kKneeRestTicks && s.capKbps > s.ceilingKbps) {
+                next = std::min(next, s.capKbps);
+            }
+            if (next <= s.currentKbps) {
+                return s.currentKbps;
+            }
         }
-        // Holding a rate above the knee moves the knee up with it
         s.capKbps = std::max(s.capKbps, next);
         s.ticksSinceChange = 0;
-        if (next >= s.ceilingKbps) {
-            s.cutsSinceReset = 0;
-            s.capLiftWaitTicks = kSlowKneeProbeTicks;
-        }
         return next;
     }
 

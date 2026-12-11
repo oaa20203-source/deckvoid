@@ -43,11 +43,11 @@ class BitratePolicyTest : public QObject
         return s.currentKbps;
     }
 
-    // Two loss events 1 s apart: repeated loss, which cuts
-    static int repeatedLoss(BitratePolicy::State& s)
+    // Loss in 3 windows in a row: sustained loss, which cuts
+    static int sustainedLoss(BitratePolicy::State& s)
     {
         step(s, win(55, 1, 5));
-        step(s, win(60));
+        step(s, win(55, 1, 5));
         return step(s, win(55, 1, 5));
     }
 
@@ -73,14 +73,30 @@ private slots:
         QCOMPARE(step(s, win(50, 1, 10)), 84000);
     }
 
-    void repeatedLossCutsFifteenPercentAndRemembersTheKnee()
+    void sustainedLossCutsFifteenPercentAndRemembersTheKnee()
     {
         auto s = fresh();
-        QCOMPARE(repeatedLoss(s), 71500);
+        QCOMPARE(sustainedLoss(s), 71500);
         QCOMPARE(s.capKbps, 75500);   // 90% of the 84000 that failed
-        // Two events inside one window repeat as well
+        // Four events within 2 s are sustained too, even in one window
         auto t = fresh();
-        QCOMPARE(step(t, win(50, 2, 8)), 71500);
+        QCOMPARE(step(t, win(50, 4, 8)), 71500);
+    }
+
+    // A busy scene's big frames are the likeliest to lose a packet; cutting for
+    // a few such losses lowered the bitrate exactly when demand rose
+    void lossEventsCloseTogetherDoNotCut()
+    {
+        auto s = fresh();
+        QCOMPARE(step(s, win(55, 1, 5)), 84000);
+        QCOMPARE(step(s, win(60)), 84000);
+        QCOMPARE(step(s, win(55, 1, 5)), 84000);
+        auto t = fresh();
+        QCOMPARE(step(t, win(50, 2, 8)), 84000);
+        QCOMPARE(step(t, win(60)), 84000);
+        // Loss in 3 of the last 4 windows is sustained
+        QCOMPARE(step(t, win(55, 1, 5)), 84000);
+        QCOMPARE(step(t, win(55, 1, 5)), 71500);
     }
 
     void lossEventsFarApartAreNotRepeated()
@@ -133,7 +149,7 @@ private slots:
         QCOMPARE(step(s, win(55, 1, 2)), 84000);
         // After a cut, a loss during the hold and one just after it are isolated too
         auto t = fresh();
-        repeatedLoss(t);                      // 71500
+        sustainedLoss(t);                      // 71500
         QCOMPARE(step(t, win(55, 1, 2)), 71500);   // inside the hold: ignored
         clean(t, 3);
         QCOMPARE(step(t, win(55, 1, 2)), 71500);   // first loss after the cut: isolated
@@ -142,12 +158,12 @@ private slots:
     void aStillScreenIsNotAnOutage()
     {
         auto s = fresh(84000, 120, true);
-        repeatedLoss(s);
+        sustainedLoss(s);
         // No packets for seconds at a time but no loss: neutral, and the climb continues
         for (int i = 0; i < 10; i++) {
             step(s, win(0, 0, 0, 0, true));
         }
-        QCOMPARE(clean(s, 6), 74500);
+        QCOMPARE(clean(s, 6), 84000);
     }
 
     void longRecoveriesInAStandingQueueAreCongestion()
@@ -174,12 +190,13 @@ private slots:
     void lossDuringTheHoldIsIgnored()
     {
         auto s = fresh();
-        repeatedLoss(s);              // 71500, hold 2 s (4 windows)
+        sustainedLoss(s);              // 71500, hold 2 s (4 windows)
         QCOMPARE(step(s, win(40, 2, 10)), 71500);
         QCOMPARE(step(s, win(40, 2, 10)), 71500);
         QCOMPARE(step(s, win(40, 2, 10)), 71500);
         QCOMPARE(step(s, win(40, 2, 10)), 71500);
-        // Hold over: loss that continues cuts again
+        // Hold over: loss that continues cuts again once it is sustained
+        QCOMPARE(step(s, win(40, 2, 10)), 71500);
         QCOMPARE(step(s, win(40, 2, 10)), 61000);
     }
 
@@ -224,7 +241,7 @@ private slots:
         QCOMPARE(s.currentKbps, 60000);
         // 80% of the bitrate used: busy. The first step comes after 3 s
         QCOMPARE(content(s, 0.8, 5), 60000);
-        QCOMPARE(content(s, 0.8, 1), 65000);
+        QCOMPARE(content(s, 0.8, 1), 66000);
         QVERIFY(s.cutReason[0] == '\0');
         // It keeps climbing to the boost ceiling, never past it
         QCOMPARE(content(s, 0.8, 60), 90000);
@@ -236,7 +253,9 @@ private slots:
         auto s = boostable();
         QCOMPARE(content(s, 0.3, 60), 60000);
         // Neither busy nor light holds where it is
-        QCOMPARE(content(s, 0.6, 60), 60000);
+        QCOMPARE(content(s, 0.5, 60), 60000);
+        // 60% used is busy
+        QCOMPARE(content(s, 0.6, 6), 66000);
     }
 
     void lighterContentHandsTheBoostBack()
@@ -263,10 +282,11 @@ private slots:
         auto s = boostable();
         content(s, 0.8, 60);
         QCOMPARE(s.currentKbps, 90000);
-        QCOMPARE(repeatedLoss(s), 76500);
+        QCOMPARE(sustainedLoss(s), 76500);
         QCOMPARE(s.capKbps, 81000);
-        // Busy again: back up to the knee only, for 2 minutes
-        QCOMPARE(content(s, 0.8, 200), 81000);
+        // Busy again: back up to the knee only, for a minute
+        QCOMPARE(content(s, 0.8, 100), 81000);
+        QCOMPARE(content(s, 0.8, 100), 90000);
     }
 
     void boostOffOrKeyframeHostsNeverGoAbove()
@@ -280,13 +300,13 @@ private slots:
     void eachCutNamesItsTrigger()
     {
         auto s = fresh();
-        repeatedLoss(s);
-        QCOMPARE(QString(s.cutReason), QString("loss event soon after the last one (ms apart)"));
-        QCOMPARE(s.cutReasonValue, 1000);
+        sustainedLoss(s);
+        QCOMPARE(QString(s.cutReason), QString("windows with loss out of the last 4"));
+        QCOMPARE(s.cutReasonValue, 3);
         auto t = fresh();
-        step(t, win(50, 2, 8));
-        QCOMPARE(QString(t.cutReason), QString("loss events in one window"));
-        QCOMPARE(t.cutReasonValue, 2);
+        step(t, win(50, 4, 8));
+        QCOMPARE(QString(t.cutReason), QString("loss events in 2 s"));
+        QCOMPARE(t.cutReasonValue, 4);
         auto u = fresh();
         step(u, win(60, 0, 0, 30));
         step(u, win(60, 0, 0, 30));
@@ -306,15 +326,15 @@ private slots:
     void delayAboveTwentyMsBlocksEveryStepUp()
     {
         auto s = fresh(84000, 120, true);
-        repeatedLoss(s);
+        sustainedLoss(s);
         QCOMPARE(clean(s, 100, 60, 21), 71500);
-        QCOMPARE(clean(s, 6), 74500);
+        QCOMPARE(clean(s, 6), 84000);
     }
 
     void stillScreenWindowsAreNeutral()
     {
         auto s = fresh(84000, 120, true);
-        repeatedLoss(s);
+        sustainedLoss(s);
         // A still screen sends a few frames per window: nothing happens either way
         QCOMPARE(clean(s, 100, 3), 71500);
         QCOMPARE(clean(s, 30, 15), 71500);   // under half the expected frames: not clean
@@ -322,39 +342,41 @@ private slots:
 
     // In-place hosts (no keyframe per change)
 
-    void inPlaceHostsStepFourPercentEveryThreeSeconds()
+    void inPlaceHostsGoStraightBackToTheUsersBitrate()
     {
         auto s = fresh(84000, 120, true);
-        repeatedLoss(s);              // 71500, knee 75500
-        QCOMPARE(clean(s, 5), 71500); // hold, then 2 s clean, at most every 3 s
-        QCOMPARE(clean(s, 1), 74500); // +4%
-        QCOMPARE(clean(s, 5), 74500);
-        QCOMPARE(clean(s, 1), 75500); // up to the knee
-        QCOMPARE(clean(s, 6), 75500); // for 2 min after the cut the knee is a ceiling
-        QCOMPARE(clean(s, 200), 75500);
-        int waited = 0;
-        while (s.currentKbps == 75500 && waited < 100) {
-            clean(s, 1);
-            waited++;
-        }
-        QCOMPARE(s.currentKbps, 76500); // then +1.5% (at least 500 kbps) past it
-        QVERIFY(s.ticksSinceCut >= 240);
-        QCOMPARE(s.capKbps, 76500);   // holding above the knee moves it up
-        for (int i = 0; i < 1000 && s.currentKbps < 84000; i++) {
-            clean(s, 1);
-        }
-        QCOMPARE(s.currentKbps, 84000);
+        sustainedLoss(s);             // 71500, knee 75500
+        QCOMPARE(clean(s, 5), 71500); // 3 clean seconds first
+        QCOMPARE(clean(s, 1), 84000); // then all the way back in one step
         QCOMPARE(clean(s, 100), 84000);   // never above the user's bitrate
+    }
+
+    void aFailedReturnRestsAtTheKnee()
+    {
+        auto s = fresh(84000, 120, true);
+        sustainedLoss(s);
+        clean(s, 6);
+        QCOMPARE(s.currentKbps, 84000);
+        // Sustained loss again within 30 s of going back: the knee for a minute
+        clean(s, 10);
+        QCOMPARE(sustainedLoss(s), 71500);
+        QCOMPARE(clean(s, 6), 75500);
+        QCOMPARE(clean(s, 100), 75500);
+        QCOMPARE(clean(s, 30), 84000);
+        // A cut long after the return goes straight back again
+        clean(s, 100);
+        sustainedLoss(s);
+        QCOMPARE(clean(s, 6), 84000);
     }
 
     void inPlaceHostsPauseAfterAnIsolatedLoss()
     {
         auto s = fresh(84000, 120, true);
-        repeatedLoss(s);
-        QCOMPARE(clean(s, 11), 74500);
-        QCOMPARE(step(s, win(55, 1, 3)), 74500);   // isolated (6 s after the last): no cut, not clean
-        QCOMPARE(clean(s, 3), 74500);              // 2 clean seconds again first
-        QCOMPARE(clean(s, 1), 75500);
+        sustainedLoss(s);
+        QCOMPARE(clean(s, 4), 71500);
+        QCOMPARE(step(s, win(55, 1, 3)), 71500);   // isolated: no cut, but not clean
+        QCOMPARE(clean(s, 5), 71500);              // 3 clean seconds again first
+        QCOMPARE(clean(s, 1), 84000);
     }
 
     // Keyframe hosts (or not yet identified)
@@ -362,7 +384,7 @@ private slots:
     void keyframeHostsWaitThirtySecondsAndStepFifteenPercent()
     {
         auto s = fresh();
-        QCOMPARE(repeatedLoss(s), 71500);
+        QCOMPARE(sustainedLoss(s), 71500);
         s.currentKbps = 55000;       // far under the knee of 75500
         QCOMPARE(clean(s, 59), 55000);
         QCOMPARE(clean(s, 1), 63000);   // +15%
@@ -376,7 +398,7 @@ private slots:
     void keyframeHostsSkipTinySteps()
     {
         auto s = fresh();
-        repeatedLoss(s);
+        sustainedLoss(s);
         s.currentKbps = 74500;          // 1000 kbps (1.3%) under the knee
         QCOMPARE(clean(s, 200), 74500); // not worth a keyframe
     }
@@ -384,7 +406,7 @@ private slots:
     void keyframeHostsProbePastTheKneeAfterFiveMinutes()
     {
         auto s = fresh();
-        repeatedLoss(s);                  // 71500, knee 75500
+        sustainedLoss(s);                  // 71500, knee 75500
         QCOMPARE(clean(s, 60), 75500);    // 30 s: one step to the knee
         QCOMPARE(clean(s, 539), 75500);   // 599 clean windows since the cut
         QCOMPARE(clean(s, 1), 78000);     // 5 min: 3% past the knee, in one change
@@ -399,16 +421,16 @@ private slots:
     void keyframeHostsDoubleTheProbeWaitWithEachCut()
     {
         auto s = fresh();
-        repeatedLoss(s);                  // 1st cut
+        sustainedLoss(s);                  // 1st cut
         QCOMPARE(s.capLiftWaitTicks, 600);
         clean(s, 10);
-        repeatedLoss(s);                  // 2nd cut
+        sustainedLoss(s);                  // 2nd cut
         QCOMPARE(s.capLiftWaitTicks, 1200);
         clean(s, 10);
-        repeatedLoss(s);                  // 3rd
+        sustainedLoss(s);                  // 3rd
         QCOMPARE(s.capLiftWaitTicks, 2400);
         clean(s, 10);
-        repeatedLoss(s);                  // capped at 20 min
+        sustainedLoss(s);                  // capped at 20 min
         QCOMPARE(s.capLiftWaitTicks, 2400);
     }
 
@@ -434,8 +456,8 @@ private slots:
     void unknownFpsCountsAnyJudgeableWindowAsFull()
     {
         auto s = fresh(84000, 0, true);
-        repeatedLoss(s);
-        QCOMPARE(clean(s, 6, 10), 74500);
+        sustainedLoss(s);
+        QCOMPARE(clean(s, 6, 10), 84000);
     }
 };
 
