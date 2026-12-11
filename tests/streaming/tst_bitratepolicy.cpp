@@ -311,12 +311,32 @@ private slots:
         auto s = boostable();
         content(s, 0.8, 60);
         QCOMPARE(s.currentKbps, 90000);
-        QCOMPARE(step(s, delayed(s, 120)), 51000);
+        Window w = delayed(s, 120);
+        w.queueDelayMs = 20;                  // the video shows it too
+        QCOMPARE(step(s, w), 51000);
         QCOMPARE(QString(s.cutReason), QString("network delay spike (ms above the baseline)"));
         QVERIFY(s.holdTicks > 0);
         // Below the boost: 15% at once
         auto t = boostable();
-        QCOMPARE(step(t, delayed(t, 60, 0.3)), 51000);
+        Window lossy = delayed(t, 60, 0.3);
+        lossy.lossEvents = 1;
+        lossy.lostFrames = 2;
+        lossy.longestLossEvent = 2;
+        QCOMPARE(step(t, lossy), 51000);
+    }
+
+    // Five spikes in one stream cut with no frame lost; the host saw nothing
+    void aSpikeAloneOnlyBlocksRaises()
+    {
+        auto s = fresh(60000, 120, true);
+        sustainedLoss(s);                     // 51000
+        clean(s, 4);
+        for (int i = 0; i < 10; i++) {
+            QCOMPARE(step(s, delayed(s, 80, 0.3)), 51000);   // no cut, no raise
+        }
+        QCOMPARE(clean(s, 6), 60000);
+        // At the user's bitrate a lone spike changes nothing
+        QCOMPARE(step(s, delayed(s, 80, 0.3)), 60000);
     }
 
     void aBoostBacksOffAtTheFirstRiseInDelay()

@@ -23,8 +23,10 @@
 //   for 2 s, never cuts, and is not counted as a loss event. A pause with no loss is
 //   a still screen (the host sends nothing when nothing changes): a neutral window.
 // - A network delay spike (the control link's round trip 50 ms or more over its
-//   uncongested baseline) cuts at once, to 15% below the user's bitrate or lower:
-//   the link is overloaded before a single video frame shows it.
+//   uncongested baseline) cuts at once, to 15% below the user's bitrate or lower,
+//   when the video path shows it too (video delay 15 ms over its baseline, any
+//   loss, or a host send stall). A spike alone only blocks raises: the control
+//   link can slow without the video suffering.
 // - A collapse (half or more of a window's expected frames lost beyond repair)
 //   drops straight to the floor, even during a hold.
 // - A cut is 15%, and remembers 90% of the bitrate that failed (the knee).

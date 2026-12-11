@@ -54,6 +54,9 @@ constexpr int kLightUsedPct = 35;
 // Network delay (control round trip over its baseline): a spike cuts at once; a
 // boost backs off at the first rise and steps only while it is flat
 constexpr int kLinkDelaySpikeMs = 50;
+// A spike cuts only with a second sign on the video path: the video's own
+// one-way delay this far over its baseline, any loss, or a host send stall
+constexpr int kVideoDelayCorroborateMs = 15;
 constexpr int kLinkDelayBoostBackoffMs = 25;
 constexpr int kLinkDelayBoostFlatMs = 15;
 // Going back up after a cut waits for the network delay to settle under this
@@ -208,8 +211,18 @@ int BitratePolicy::decide(State& s, const Window& in)
     // A network delay spike: the link is overloaded before any video frame shows
     // it (seen: the round trip went from 30 to 150 ms 3 s before every frame was
     // being lost, at 90 Mbps). Cut at once, to below the user's bitrate.
+    // The round trip is measured on the control link, which can slow down
+    // without the video suffering: in one stream five spikes cut the bitrate
+    // with no frame lost, and the host saw nothing at any of them (no send
+    // stall, no late frame). A spike alone only blocks raises.
     const bool stalled = w.sendStalls > 0;
-    if ((w.linkDelayMs >= kLinkDelaySpikeMs || stalled) && !holding) {
+    const bool spike = w.linkDelayMs >= kLinkDelaySpikeMs;
+    const bool videoHurting = w.queueDelayMs >= kVideoDelayCorroborateMs || w.lossEvents > 0 ||
+                              w.unrecoverableFrames > 0;
+    if (spike && !videoHurting && !stalled) {
+        s.cleanTicks = 0;
+    }
+    if (((spike && videoHurting) || stalled) && !holding) {
         const int next = std::max(s.floorKbps,
                                   std::min(roundKbps(s.ceilingKbps * kBackoffFactor),
                                            roundKbps(s.currentKbps * kBackoffFactor)));
@@ -352,8 +365,8 @@ int BitratePolicy::decide(State& s, const Window& in)
         return s.currentKbps;
     }
 
-    if (stalled) {
-        // The host's socket is backing up: no step up
+    if (stalled || spike) {
+        // The host's socket is backing up, or the round trip spiked: no step up
         s.cleanTicks = 0;
     }
     else if (w.queueDelayMs < kQueueDelayCleanMs) {
