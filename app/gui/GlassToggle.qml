@@ -8,6 +8,14 @@ Rectangle {
     property real cq: 12
     signal toggled()
 
+    // A controller's A (Return or Space) flips it; the D-pad reaches it through GlassNav
+    property bool glassNav: true
+    activeFocusOnTab: glassNav
+    Keys.onReturnPressed: toggle.toggled()
+    Keys.onEnterPressed: toggle.toggled()
+    Keys.onSpacePressed: toggle.toggled()
+    GlassGlow { padX: 0.25 * cq; padY: 0.25 * cq }
+
     width: 3.2 * cq
     height: 1.8 * cq
     radius: height / 2

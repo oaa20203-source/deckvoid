@@ -5,6 +5,7 @@ import StreamingPreferences 1.0
 import SystemProperties 1.0
 import AutoUpdateChecker 1.0
 import DeckVoidTheme 1.0
+import "GlassNav.js" as GlassNav
 
 // Settings (design/mockups/settings.html): categories on the left, a strip of glass
 // naming the current one, and two panels of rows. Every row is described in tabs()
@@ -25,6 +26,15 @@ Item {
     readonly property size nativeRes: nativeSize()
 
     StackView.onDeactivating: StreamingPreferences.save()
+
+    // The D-pad moves between categories and rows (GlassNav); the first press lands
+    // on the current category. Moving onto a category shows it.
+    property Item glassLast: null
+    Keys.onPressed: function(event) {
+        var i = 0
+        while (i < tabList.length && tabList[i].name !== current.name) i++
+        GlassNav.handle(settingsPage, event, window.activeFocusItem, categories.itemAt(i))
+    }
     Component.onDestruction: StreamingPreferences.save()
 
     function nativeSize() {
@@ -251,7 +261,7 @@ Item {
                 font.family: Theme.sansFont
                 font.pixelSize: 1.9 * cq
             }
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: window.showHosts() }
+            GlassHit { onActivated: window.showHosts() }
         }
 
         Column {
@@ -260,6 +270,7 @@ Item {
             x: 1.5 * cq
             width: parent.width - 3 * cq
             Repeater {
+                id: categories
                 model: settingsPage.tabList
                 delegate: Item {
                     readonly property bool active: modelData.name === settingsPage.category
@@ -283,7 +294,14 @@ Item {
                         radius: width / 2
                         color: Theme.glassOrange
                     }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: settingsPage.category = modelData.name }
+                    GlassHit {
+                        anchors.leftMargin: -0.6 * settingsPage.cq
+                        surface: true
+                        padX: 0.3 * settingsPage.cq
+                        cornerRadius: 1 * settingsPage.cq
+                        onActivated: settingsPage.category = modelData.name
+                        onActiveFocusChanged: if (activeFocus) settingsPage.category = modelData.name
+                    }
                 }
             }
         }
@@ -296,7 +314,7 @@ Item {
             color: Theme.glassFaint
             font.family: Theme.sansFont
             font.pixelSize: 1.9 * cq
-            MouseArea { anchors.fill: parent; anchors.margins: -0.6 * settingsPage.cq; cursorShape: Qt.PointingHandCursor; onClicked: window.showHosts() }
+            GlassHit { anchors.margins: -0.6 * settingsPage.cq; surface: true; padX: 1 * settingsPage.cq; padY: 0.5 * settingsPage.cq; cornerRadius: 0.9 * settingsPage.cq; onActivated: window.showHosts() }
         }
     }
 
@@ -376,15 +394,65 @@ Item {
     }
 
     // One setting. Its control sits on the right of the label, or below it for wide choices.
+    //
+    // With a controller the whole row is what the D-pad stops on (mockups/controller-settings.png):
+    // it lifts onto a white card, left and right change a choice or the bitrate, and A
+    // flips a switch, presses a button or starts typing in a field.
     Component {
         id: settingsRow
+        Item {
+          id: rowBox
+          readonly property var row: modelData
+          width: parent ? parent.width : 0
+          height: rowItem.height
+
+          readonly property bool glassNav: true
+          activeFocusOnTab: true
+          // The values a choice steps through: "More…" style entries (-1) are left to the mouse
+          function stepped(d, wrap) {
+              var vals = row.values()
+              var i = vals.indexOf(row.get())
+              for (var n = i + d; n >= 0 && n < vals.length || wrap; n += d) {
+                  if (wrap) n = (n + vals.length) % vals.length
+                  if (n === i) return undefined
+                  if (vals[n] !== -1) return vals[n]
+              }
+              return undefined
+          }
+          function adjust(event, d) {
+              var next = row.type === "seg" ? stepped(d, false) : undefined
+              if (next !== undefined) row.set(next)
+              else if (row.type === "sld") slider.nudge(event, d > 0)
+              else event.accepted = false
+          }
+          function press() {
+              if (row.type === "tog") row.set(!row.get())
+              else if (row.type === "act") row.run()
+              else if (row.type === "txt") textField.forceActiveFocus()
+              else if (row.type === "seg" && row.custom === true && row.get() === 3) sizeField.forceActiveFocus()
+              else if (row.type === "seg") { var next = stepped(1, true); if (next !== undefined) row.set(next) }
+          }
+          Keys.onLeftPressed: function(event) { adjust(event, -1) }
+          Keys.onRightPressed: function(event) { adjust(event, 1) }
+          Keys.onReturnPressed: press()
+          Keys.onEnterPressed: press()
+          Keys.onSpacePressed: press()
+
+          GlassGlow {
+              shown: rowBox.activeFocus || textField.activeFocus || sizeField.activeFocus
+              surface: true
+              padX: 1.2 * settingsPage.cq
+              padY: 0.2 * settingsPage.cq
+              cornerRadius: 1.2 * settingsPage.cq
+          }
+
         Column {
             id: rowItem
             readonly property var row: modelData
             readonly property real cq: settingsPage.cq
             readonly property bool below: (row.type === "seg" && row.wide) || row.type === "sld"
             readonly property bool tall: (row.type === "seg" && !row.wide) || row.type === "act" || row.type === "txt"
-            width: parent ? parent.width : 0
+            width: parent.width
 
             Rectangle { width: parent.width; height: 1; color: Theme.glassLine }
             Item {
@@ -400,6 +468,7 @@ Item {
                     font.pixelSize: 1.6 * cq
                 }
                 GlassToggle {
+                    glassNav: false
                     visible: row.type === "tog"
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -408,6 +477,7 @@ Item {
                     onToggled: row.set(!row.get())
                 }
                 GlassSegments {
+                    glassNav: false
                     visible: row.type === "seg" && !row.wide
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
@@ -438,7 +508,7 @@ Item {
                     border.width: 1
                     border.color: Theme.glassPillBorder
                     Text { id: actLabel; anchors.centerIn: parent; text: row.type === "act" ? row.text : ""; color: Theme.glassText; font.family: Theme.sansFont; font.pixelSize: 1.6 * cq }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: row.run() }
+                    GlassHit { glassNav: false; onActivated: row.run() }
                 }
                 // A text field
                 Rectangle {
@@ -453,6 +523,9 @@ Item {
                     border.color: textField.activeFocus ? Theme.glassText : Theme.glassPillBorder
                     TextInput {
                         id: textField
+                        // Return or B hands the D-pad back to the row
+                        onAccepted: rowBox.forceActiveFocus()
+                        Keys.onEscapePressed: rowBox.forceActiveFocus()
                         anchors.fill: parent
                         anchors.leftMargin: 1.3 * cq
                         anchors.rightMargin: 1.3 * cq
@@ -470,6 +543,7 @@ Item {
 
             // Wide choices, on their own line under the label
             GlassSegments {
+                glassNav: false
                 visible: row.type === "seg" && row.wide
                 cq: rowItem.cq
                 options: visible ? row.options() : []
@@ -488,6 +562,8 @@ Item {
                 border.color: sizeField.activeFocus ? Theme.glassText : Theme.glassPillBorder
                 TextInput {
                     id: sizeField
+                    onAccepted: rowBox.forceActiveFocus()
+                    Keys.onEscapePressed: rowBox.forceActiveFocus()
                     anchors.fill: parent
                     anchors.leftMargin: 1.3 * cq
                     anchors.rightMargin: 1.3 * cq
@@ -518,11 +594,22 @@ Item {
                 readonly property int from: 500
                 readonly property int to: StreamingPreferences.unlockBitrate ? 500000 : 150000
                 readonly property real position: Math.max(0, Math.min(1, (StreamingPreferences.bitrateKbps - from) / (to - from)))
-                function moveTo(x) {
-                    var kbps = from + Math.max(0, Math.min(1, x / width)) * (to - from)
-                    StreamingPreferences.bitrateKbps = Math.max(from, Math.round(kbps / 500) * 500)
+                function setKbps(kbps) {
+                    StreamingPreferences.bitrateKbps = Math.max(from, Math.min(to, Math.round(kbps / 500) * 500))
                     // Chosen by hand: it no longer follows the resolution
                     StreamingPreferences.autoAdjustBitrate = false
+                }
+                function moveTo(x) {
+                    setKbps(from + Math.max(0, Math.min(1, x / width)) * (to - from))
+                }
+                // From the row: left and right move it 1 Mbps at a time up to 20 Mbps
+                // and 5 Mbps above; at either end the arrow moves on (GlassNav)
+                function nudge(event, up) {
+                    var kbps = StreamingPreferences.bitrateKbps
+                    var step = (up ? kbps >= 20000 : kbps > 20000) ? 5000 : 1000
+                    var next = up ? Math.min(to, kbps + step) : Math.max(from, kbps - step)
+                    if (next === kbps) { event.accepted = false; return }
+                    setKbps(next)
                 }
                 Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
@@ -571,6 +658,7 @@ Item {
                 }
             }
             Item { visible: row.type === "sld"; width: 1; height: 1.1 * cq }
+        }
         }
     }
 }

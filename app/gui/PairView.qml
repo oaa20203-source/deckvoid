@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 
 import ComputerModel 1.0
 import DeckVoidTheme 1.0
+import "GlassNav.js" as GlassNav
 
 // Pairing: the whole window is glass, with the PIN to type on the PC in a card
 // (design/mockups/pair.html). Pairing itself is started by the caller; this page
@@ -37,6 +38,9 @@ Item {
     }
 
     Keys.onEscapePressed: leave()
+    // The D-pad moves between Home and Cancel (GlassNav); the first press lands on Cancel
+    property Item glassLast: null
+    Keys.onPressed: function(event) { GlassNav.handle(pairView, event, window.activeFocusItem, cancelArea) }
 
     FlutedGlass {
         anchors.fill: parent
@@ -60,7 +64,7 @@ Item {
             font.family: Theme.sansFont
             font.pixelSize: 1.9 * cq
         }
-        MouseArea { id: homeArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pairView.leave() }
+        GlassHit { id: homeArea; hoverEnabled: true; onActivated: pairView.leave() }
     }
 
     Rectangle {
@@ -157,7 +161,7 @@ Item {
                     font.family: Theme.sansFont
                     font.pixelSize: 1.6 * cq
                 }
-                MouseArea { id: cancelArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pairView.leave() }
+                GlassHit { id: cancelArea; hoverEnabled: true; onActivated: pairView.leave() }
             }
         }
     }

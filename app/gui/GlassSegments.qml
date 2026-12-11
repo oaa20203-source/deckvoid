@@ -10,6 +10,24 @@ Rectangle {
     property real cq: 12
     signal picked(int index)
 
+    // With the focus, left and right pick the next choice along and A steps through
+    // them. At either end the arrow is left for GlassNav, to move on to the next control.
+    property bool glassNav: true
+    activeFocusOnTab: glassNav
+    Keys.onLeftPressed: function(event) {
+        if (current > 0) picked(current - 1)
+        else event.accepted = false
+    }
+    Keys.onRightPressed: function(event) {
+        if (current < options.length - 1) picked(current + 1)
+        else event.accepted = false
+    }
+    function step() { if (options.length > 0) picked((current + 1) % options.length) }
+    Keys.onReturnPressed: step()
+    Keys.onEnterPressed: step()
+    Keys.onSpacePressed: step()
+    GlassGlow { padX: 0.25 * cq; padY: 0.25 * cq }
+
     width: row.width + 0.6 * cq
     height: row.height + 0.6 * cq
     radius: height / 2

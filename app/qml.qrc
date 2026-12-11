@@ -13,6 +13,9 @@
         <file>gui/AddPcView.qml</file>
         <file>gui/GlassToggle.qml</file>
         <file>gui/GlassSegments.qml</file>
+        <file>gui/GlassHit.qml</file>
+        <file>gui/GlassGlow.qml</file>
+        <file>gui/GlassNav.js</file>
         <file>gui/ClassicSettingsView.qml</file>
         <file>gui/PairView.qml</file>
         <file>gui/FlutedGlass.qml</file>

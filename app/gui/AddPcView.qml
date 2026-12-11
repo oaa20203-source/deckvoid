@@ -3,6 +3,7 @@ import QtQuick.Controls 2.15
 
 import ComputerManager 1.0
 import DeckVoidTheme 1.0
+import "GlassNav.js" as GlassNav
 
 // Add a PC by name or address: a card on a full window of glass, like pairing
 Item {
@@ -25,6 +26,9 @@ Item {
 
     StackView.onActivated: field.forceActiveFocus()
     Keys.onEscapePressed: leave()
+    // The D-pad moves between Home, the address field and the buttons (GlassNav)
+    property Item glassLast: null
+    Keys.onPressed: function(event) { GlassNav.handle(addView, event, window.activeFocusItem, field) }
 
     FlutedGlass {
         anchors.fill: parent
@@ -49,7 +53,7 @@ Item {
             font.family: Theme.sansFont
             font.pixelSize: 1.9 * cq
         }
-        MouseArea { id: homeArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: addView.leave() }
+        GlassHit { id: homeArea; hoverEnabled: true; onActivated: addView.leave() }
     }
 
     Rectangle {
@@ -92,8 +96,10 @@ Item {
                 color: "#FFFFFF"
                 border.width: field.activeFocus ? Math.max(1.5, 0.24 * cq) : 1
                 border.color: field.activeFocus ? Theme.glassText : Theme.glassPillBorder
+                GlassGlow { shown: field.activeFocus }
                 TextInput {
                     id: field
+                    readonly property bool glassNav: true
                     anchors.fill: parent
                     anchors.leftMargin: 1.8 * cq
                     anchors.rightMargin: 1.8 * cq
@@ -141,7 +147,7 @@ Item {
                     border.width: 1
                     border.color: Theme.glassPillBorder
                     Text { id: cancelLabel; anchors.centerIn: parent; text: qsTr("Cancel"); color: Theme.glassText; font.family: Theme.sansFont; font.pixelSize: 1.6 * cq }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: addView.leave() }
+                    GlassHit { onActivated: addView.leave() }
                 }
                 Rectangle {
                     width: addLabel.implicitWidth + 3.8 * cq
@@ -149,7 +155,7 @@ Item {
                     radius: height / 2
                     color: Theme.glassText
                     Text { id: addLabel; anchors.centerIn: parent; text: qsTr("Add"); color: "#FFFFFF"; font.family: Theme.sansFont; font.pixelSize: 1.6 * cq }
-                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: addView.add() }
+                    GlassHit { onActivated: addView.add() }
                 }
             }
         }

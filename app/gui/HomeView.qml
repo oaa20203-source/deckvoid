@@ -7,6 +7,7 @@ import AppModel 1.0
 import ComputerManager 1.0
 import StreamingPreferences 1.0
 import DeckVoidTheme 1.0
+import "GlassNav.js" as GlassNav
 
 // Home (design/mockups/home-glass.html): built around one PC. The left column holds
 // the name and the settings changed most; the right has the PC as a glass tile and
@@ -195,6 +196,14 @@ Item {
     Keys.onReturnPressed: primary()
     Keys.onEnterPressed: primary()
 
+    // The D-pad moves between the controls (GlassNav); the first press lands on the
+    // PC's button, or the first app when the button is hidden
+    property Item glassLast: null
+    Keys.onPressed: function(event) {
+        GlassNav.handle(home, event, window.activeFocusItem,
+                        heroButton.visible ? heroHit : (appRow.count > 0 ? appRow.itemAtIndex(0) : allSettingsHit))
+    }
+
     NavigableMessageDialog {
         id: quitAppDialog
         property string appName: ""
@@ -304,6 +313,7 @@ Item {
             Item { width: 1; height: 0.9 * cq }
             Rectangle { width: parent.width; height: 1; color: Theme.glassLine }
             QuickRow {
+                id: adaptiveRow
                 label: qsTr("Adaptive bitrate")
                 Rectangle {
                     width: 3.2 * home.cq
@@ -319,11 +329,13 @@ Item {
                         color: "#FFFFFF"
                         Behavior on x { NumberAnimation { duration: 120 } }
                     }
-                    MouseArea {
-                        anchors.fill: parent
-                        anchors.margins: -0.6 * home.cq
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
+                    // The whole row presses it, and lifts as one when the D-pad is on it
+                    GlassHit {
+                        parent: adaptiveRow
+                        surface: true
+                        padX: 1.2 * home.cq
+                        cornerRadius: 1 * home.cq
+                        onActivated: {
                             StreamingPreferences.adaptiveBitrate = !StreamingPreferences.adaptiveBitrate
                             StreamingPreferences.save()
                         }
@@ -336,7 +348,7 @@ Item {
                 color: Theme.glassText
                 font.family: Theme.sansFont
                 font.pixelSize: 1.6 * cq
-                MouseArea { anchors.fill: parent; anchors.margins: -0.6 * home.cq; cursorShape: Qt.PointingHandCursor; onClicked: window.showSettings() }
+                GlassHit { id: allSettingsHit; anchors.margins: -0.6 * home.cq; surface: true; padX: 1 * home.cq; padY: 0.5 * home.cq; cornerRadius: 0.9 * home.cq; onActivated: window.showSettings() }
             }
             Item { width: 1; height: 0.8 * cq; visible: home.hasPc }
             Text {
@@ -349,9 +361,9 @@ Item {
                 color: Theme.glassFaint
                 font.family: Theme.sansFont
                 font.pixelSize: 1.4 * cq
-                MouseArea {
-                    anchors.fill: parent; anchors.margins: -0.6 * home.cq; cursorShape: Qt.PointingHandCursor
-                    onClicked: { sendLogsLink.result = qsTr("Sending logs…"); home.computerModel.sendLogsToHost(home.pc.idx) }
+                GlassHit {
+                    anchors.margins: -0.6 * home.cq; surface: true; padX: 1 * home.cq; padY: 0.5 * home.cq; cornerRadius: 0.9 * home.cq
+                    onActivated: { sendLogsLink.result = qsTr("Sending logs…"); home.computerModel.sendLogsToHost(home.pc.idx) }
                 }
                 Connections {
                     target: home.computerModel
@@ -369,7 +381,7 @@ Item {
             color: Theme.glassFaint
             font.family: Theme.sansFont
             font.pixelSize: 1.9 * cq
-            MouseArea { anchors.fill: parent; anchors.margins: -0.6 * home.cq; cursorShape: Qt.PointingHandCursor; onClicked: window.showAddPc() }
+            GlassHit { anchors.margins: -0.6 * home.cq; surface: true; padX: 1 * home.cq; padY: 0.5 * home.cq; cornerRadius: 0.9 * home.cq; onActivated: window.showAddPc() }
         }
     }
 
@@ -421,7 +433,7 @@ Item {
                     width: heroButtonText.implicitWidth + 4.4 * home.cq
                     height: heroButtonText.implicitHeight + 1.6 * home.cq
                     radius: height / 2
-                    color: Qt.rgba(1, 1, 1, heroButtonArea.containsMouse ? 1 : 0.85)
+                    color: Qt.rgba(1, 1, 1, heroHit.containsMouse || heroHit.activeFocus ? 1 : 0.85)
                     Text {
                         id: heroButtonText
                         anchors.centerIn: parent
@@ -430,7 +442,7 @@ Item {
                         font.family: Theme.sansFont
                         font.pixelSize: 1.8 * home.cq
                     }
-                    MouseArea { id: heroButtonArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: home.primary() }
+                    GlassHit { id: heroHit; hoverEnabled: true; onActivated: home.primary() }
                 }
             }
         }
@@ -438,9 +450,18 @@ Item {
         // Apps, most recently used on the far left with the glass
         ListView {
             id: appRow
-            y: main.heroHeight + main.gap
-            width: parent.width
-            height: parent.height - y
+            // The row reaches past the tiles so the focused one's lift and shadow aren't
+            // clipped: a little at the sides (the left column is close), more above and below
+            readonly property real reachX: 1.3 * home.cq
+            readonly property real reachY: 3 * home.cq
+            x: -reachX
+            y: main.heroHeight + main.gap - reachY
+            width: parent.width + 2 * reachX
+            height: parent.height - main.heroHeight - main.gap + 2 * reachY
+            leftMargin: reachX
+            rightMargin: reachX
+            // GlassNav moves between the tiles; the list's own arrow handling would take the keys
+            keyNavigationEnabled: false
             orientation: ListView.Horizontal
             spacing: main.gap
             clip: true
@@ -448,11 +469,15 @@ Item {
             model: home.tiles
 
             delegate: Item {
+              width: main.tileWidth
+              height: appRow.height
+              Item {
                 id: tile
                 readonly property var app: modelData.app
                 readonly property bool lead: index === 0
-                width: main.tileWidth
-                height: appRow.height
+                y: appRow.reachY
+                width: parent.width
+                height: parent.height - 2 * appRow.reachY
 
                 Rectangle {
                     anchors.fill: parent
@@ -494,7 +519,8 @@ Item {
                         font.letterSpacing: -0.02 * 2.5 * home.cq
                     }
                 }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: home.launch(tile.app) }
+                GlassHit { card: true; cornerRadius: 2.2 * home.cq; onActivated: home.launch(tile.app) }
+              }
             }
         }
     }

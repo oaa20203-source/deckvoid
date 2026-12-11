@@ -3,6 +3,7 @@
 #include <QStyleHints>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QQuickItem>
 #include <QTimer>
 #include <QQmlContext>
 #include <QIcon>
@@ -1161,7 +1162,29 @@ int main(int argc, char *argv[])
         const QString devScreenshot = QString::fromLocal8Bit(qgetenv("DECKVOID_SCREENSHOT"));
         if (!devScreenshot.isEmpty()) {
             QQuickWindow* devWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().constFirst());
-            QTimer::singleShot(4500, &app, [devWindow, devScreenshot]() {
+            // Developer aid: DECKVOID_DEV_KEYS=Down,Down,Right,Return presses those keys
+            // (as the D-pad and A arrive) before the screenshot, to check controller navigation.
+            static const QHash<QString, Qt::Key> devKeyNames = {
+                { "Up", Qt::Key_Up }, { "Down", Qt::Key_Down }, { "Left", Qt::Key_Left },
+                { "Right", Qt::Key_Right }, { "Return", Qt::Key_Return }, { "Escape", Qt::Key_Escape },
+            };
+            const QStringList devKeys = QString::fromLocal8Bit(qgetenv("DECKVOID_DEV_KEYS")).split(',', Qt::SkipEmptyParts);
+            for (int i = 0; i < devKeys.size(); i++) {
+                const Qt::Key key = devKeyNames.value(devKeys[i].trimmed(), Qt::Key_unknown);
+                QTimer::singleShot(2500 + 200 * i, &app, [devWindow, key]() {
+                    if (devWindow && key != Qt::Key_unknown) {
+                        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+                        QCoreApplication::sendEvent(devWindow, &press);
+                        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                        QCoreApplication::sendEvent(devWindow, &release);
+                        QQuickItem* focused = devWindow->activeFocusItem();
+                        QRectF where = focused ? focused->mapRectToScene(focused->boundingRect()) : QRectF();
+                        qInfo() << "DECKVOID_DEV_KEYS: key" << Qt::hex << key << "focus"
+                                << (focused ? focused->metaObject()->className() : "none") << where;
+                    }
+                });
+            }
+            QTimer::singleShot(4500 + 200 * devKeys.size(), &app, [devWindow, devScreenshot]() {
                 if (devWindow) {
                     devWindow->grabWindow().save(devScreenshot);
                 }
