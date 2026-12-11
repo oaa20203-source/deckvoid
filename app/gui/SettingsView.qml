@@ -85,11 +85,19 @@ Item {
             },
             "set": function(i) { if (i < 3) setSize(sizes[i][0], sizes[i][1]) }
         }
+        function frameRates() {
+            var rates = [60, 90, 120]
+            var hz = SystemProperties.getRefreshRate(0)
+            if (hz > 120) rates.push(hz)
+            if (rates.indexOf(P.fps) < 0) rates.push(P.fps)
+            return rates
+        }
         var frameRate = {
             "type": "seg", "label": qsTr("Frame rate"), "wide": false,
-            // A rate set elsewhere (a custom one) stays visible as a fourth choice
-            "options": function() { return [60, 90, 120].indexOf(P.fps) < 0 ? ["60", "90", "120", String(P.fps)] : ["60", "90", "120"] },
-            "values": function() { return [60, 90, 120].indexOf(P.fps) < 0 ? [60, 90, 120, P.fps] : [60, 90, 120] },
+            // A display faster than 120 Hz offers its own rate (host to-do §4: more than
+            // 120 frames a second); a rate set elsewhere stays visible as a choice too
+            "options": function() { return frameRates().map(function(r) { return String(r) }) },
+            "values": function() { return frameRates() },
             "get": function() { return P.fps },
             "set": function(v) { P.fps = v; fitBitrate() }
         }
@@ -120,7 +128,6 @@ Item {
             tog(qsTr("Performance stats while streaming"), "showPerformanceOverlay"),
             tog(qsTr("Frametime graph while streaming"), "showFrametimeGraph"),
             tog(qsTr("Reduce judder"), "smoothVrrFrameTiming"),
-            tog(qsTr("Absorb microstutter"), "absorbVrrMicrostutter"),
             tog(qsTr("Trace VRR frames"), "traceVrrFrames"),
             { "type": "act", "label": qsTr("Diagnostics folder"), "text": qsTr("Open"), "run": function() { P.openDiagnosticsFolder() } },
             // Calibration, custom frame rates and the VRR tuning tools still live on the previous screen
@@ -141,7 +148,7 @@ Item {
                 { "title": qsTr("Display"), "rows": [
                     seg(qsTr("Display mode"), "windowMode", [qsTr("Full screen"), qsTr("Borderless"), qsTr("Windowed")],
                         [P.WM_FULLSCREEN, P.WM_FULLSCREEN_DESKTOP, P.WM_WINDOWED], true),
-                    tog(qsTr("V-Sync"), "enableVsync"), tog(qsTr("Frame pacing"), "framePacing"), tog(qsTr("VRR"), "enableVrr"),
+                    tog(qsTr("V-Sync"), "enableVsync"), tog(qsTr("VRR"), "enableVrr"),
                     tog(qsTr("HDR"), "enableHdr"), tog(qsTr("YUV 4:4:4"), "enableYUV444") ] } ] },
             { "name": "Audio", "title": qsTr("Audio"), "panels": [
                 { "title": qsTr("Output"), "rows": [

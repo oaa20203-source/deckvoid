@@ -1875,9 +1875,9 @@ Flickable {
                         text: qsTr("Frame pacing")
                         font.pointSize:  12
                         enabled: StreamingPreferences.enableVsync
-                        checked: StreamingPreferences.enableVsync && StreamingPreferences.framePacing
+                        checked: StreamingPreferences.enableVsync && StreamingPreferences.smoothVrrFrameTiming
                         onCheckedChanged: {
-                            StreamingPreferences.framePacing = checked
+                            StreamingPreferences.smoothVrrFrameTiming = checked
                         }
                         ToolTip.delay: 1000
                         ToolTip.timeout: 5000
@@ -1936,22 +1936,6 @@ Flickable {
                                   qsTr("Reconnect the stream after changing this setting.")
                 }
 
-                CheckBox {
-                    hoverEnabled: true
-                    text: qsTr("Absorb microstutter (adds latency)")
-                    font.pointSize: 12
-                    visible: StreamingPreferences.enableVrr
-                    enabled: StreamingPreferences.enableVsync && StreamingPreferences.enableVrr &&
-                             StreamingPreferences.smoothVrrFrameTiming
-                    checked: StreamingPreferences.absorbVrrMicrostutter
-                    onCheckedChanged: StreamingPreferences.absorbVrrMicrostutter = checked
-
-                    ToolTip.delay: 1000
-                    ToolTip.timeout: 10000
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Lets Reduce judder even out short frame-time spikes from the game or host. Keeps a small reserve and allows more delay while frame times are uneven. Requires Reduce judder. Large gaps remain visible.") + "\n\n" +
-                                  qsTr("Reconnect the stream after changing this setting.")
-                }
 
                 CheckBox {
                     hoverEnabled: true
