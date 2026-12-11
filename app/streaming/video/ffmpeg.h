@@ -156,6 +156,8 @@ private:
     uint32_t m_LateFrameCount = 0;
     std::vector<uint64_t> m_CaptureMedianHistoryUs;
     uint64_t m_CaptureWorstP95Us = 0;
+    std::vector<uint64_t> m_NetworkSamplesUs;
+    std::vector<uint64_t> m_ReceiveSpanSamplesUs;
     std::vector<uint64_t> m_AbMedianUs[2];
     std::vector<uint64_t> m_AbP95Us[2];
     int64_t m_CompositionToPickupSumUs = 0;

@@ -3534,6 +3534,18 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                             "Capture to %s: median %.1f ms, p95 %.1f ms, +/-%.1f ms (%zu of %zu frames seen on screen)%s",
                             kind, capture.medianUs / 1000.0, capture.p95Us / 1000.0,
                             capture.uncertaintyUs / 1000.0, capture.displayed, capture.eligible, composed);
+                if (!m_NetworkSamplesUs.empty()) {
+                    // Last 10 s of frames vs the presenter's 5 s window: close
+                    // enough to split the median into "until received" and "Mac"
+                    std::vector<uint64_t> net = m_NetworkSamplesUs, span = m_ReceiveSpanSamplesUs;
+                    std::sort(net.begin(), net.end());
+                    std::sort(span.begin(), span.end());
+                    const double netMs = net[(net.size() - 1) / 2] / 1000.0;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Capture to display split: PC pickup to fully received median %.1f ms (p95 %.1f, first to last packet %.1f ms), Mac after that ~%.1f ms",
+                                netMs, net[net.size() * 95 / 100] / 1000.0, span[(span.size() - 1) / 2] / 1000.0,
+                                capture.medianUs / 1000.0 - netMs);
+                }
             }
             else {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -3542,6 +3554,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             }
             m_CompositionToPickupSumUs = 0;
             m_CompositionToPickupFrames = 0;
+            m_NetworkSamplesUs.clear();
+            m_ReceiveSpanSamplesUs.clear();
         }
 
         // Update overlay stats if it's enabled
@@ -3699,6 +3713,12 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             }
             if (receiveUs > 50000 || pickupToReceivedUs > 50000) {
                 m_LateFrameCount++;
+            }
+            // For the 10 s line: how much of capture-to-display is the PC and
+            // the air (pickup to the last packet here) vs the Mac afterwards
+            if (pickupToReceivedUs >= 0 && pickupToReceivedUs < 1000000 && m_NetworkSamplesUs.size() < 4096) {
+                m_NetworkSamplesUs.push_back((uint64_t)pickupToReceivedUs);
+                m_ReceiveSpanSamplesUs.push_back(receiveUs);
             }
             if ((receiveUs > 50000 || pickupToReceivedUs > 50000) && nowUs - m_LastLateFrameLogUs >= 2000000) {
                 m_LastLateFrameLogUs = nowUs;
