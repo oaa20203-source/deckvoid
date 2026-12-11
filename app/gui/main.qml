@@ -36,6 +36,8 @@ ApplicationWindow {
     readonly property int titleInset: Qt.platform.os === "osx" ? 28 : 0
     // Screens not yet moved to the glass design keep the old header and its tabs
     readonly property bool legacyChrome: stackView.currentItem instanceof ClassicSettingsView
+    // Nonary's launch screen (GameActionView) uses its large layout in Gamescope and full screen
+    readonly property bool largeGameActionLayout: SystemProperties.isGamescopeSession || visibility === Window.FullScreen
     // Set by the home screen: the glass screens turn grey while the PC is off
     property bool pcOff: false
 
