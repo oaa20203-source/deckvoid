@@ -33,11 +33,14 @@ bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* 
     // is 15 ms at regular 5 ms frames and 30 ms at 10 ms frames for slow connections.
     // The buffering helps avoid audio underruns due to network jitter.
 #ifdef Q_OS_DARWIN
-    // CoreAudio is the only user of its buffer, so two frames (10 ms at regular
-    // 5 ms frames) are enough; the adaptive target below grows it after underruns.
+    // CoreAudio is the only user of its buffer. SDL3 (under sdl2-compat) pulls
+    // more than 10 ms at a time, so a 10 ms queue target starved the speaker:
+    // measured 194 of 200 chunks a second played, the rest arriving to a full
+    // queue and dropped (~3% of the audio, as gaps). 15 ms keeps up; 20 ms
+    // never runs empty.
     want.samples = SDL_max(480, opusConfig->samplesPerFrame * 2);
-    m_MinTargetDeviceMs = 10;
-    m_TargetDeviceMs = 10;
+    m_MinTargetDeviceMs = 20;
+    m_TargetDeviceMs = 20;
 #else
     want.samples = SDL_max(480, opusConfig->samplesPerFrame * 3);
 #endif
