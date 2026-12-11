@@ -327,9 +327,9 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
                     waiting, queued, hardware, waiting + queued + hardware);
         if (m_EndToEndSamples != 0) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Audio PC send to Mac speaker (10 s avg): %.1f ms (about %.1f ms from capture, adding the host's ~5 ms)",
+                        "Audio PC send to Mac speaker (10 s avg): %.1f ms (about %.1f ms from capture, adding the host's ~10 ms)",
                         m_SumEndToEndUs / 1000.0 / m_EndToEndSamples + hardware,
-                        m_SumEndToEndUs / 1000.0 / m_EndToEndSamples + hardware + 5.0);
+                        m_SumEndToEndUs / 1000.0 / m_EndToEndSamples + hardware + 10.0);
             m_SumEndToEndUs = 0;
             m_EndToEndSamples = 0;
         }
@@ -360,9 +360,11 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         m_StatUnderruns = 0;
     }
     // !ink: try a 10 ms floor after 30 clean seconds at 15 ms with audio
-    // arriving evenly; any gap at 10 ms puts the floor back to 15 for good
+    // arriving evenly; any gap at 10 ms puts the floor back to 15 for good.
+    // Opt-in (INK_AUDIO_FLOOR_TRIAL=1): the PC's audio device only offers a
+    // 10 ms period, so audio arrives in 10 ms pairs and a 10 ms floor runs dry.
     if (m_MinTargetDeviceMs == 15 && !m_FloorTrialFailed &&
-            (!qEnvironmentVariableIsSet("INK_AUDIO_FLOOR_TRIAL") || qEnvironmentVariableIntValue("INK_AUDIO_FLOOR_TRIAL") != 0)) {
+            qEnvironmentVariableIntValue("INK_AUDIO_FLOOR_TRIAL") == 1) {
         m_CleanSeconds = (m_StatUnderruns == 0 && m_StatMaxPendingMs <= 5) ? m_CleanSeconds + 1 : 0;
         if (m_CleanSeconds >= 30) {
             m_MinTargetDeviceMs = 10;
@@ -381,7 +383,9 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         m_TargetDeviceMs = SDL_min(60u, m_TargetDeviceMs + 10);
         m_CalmSeconds = 0;
     }
-    else if (m_StatUnderruns == 0 && ++m_CalmSeconds >= 5) {
+    // Come back down 5 ms every 2 calm seconds (was 5: after a burst of late
+    // audio the buffer took 45 s to fall from 60 to 15 ms)
+    else if (m_StatUnderruns == 0 && ++m_CalmSeconds >= 2) {
         m_TargetDeviceMs = SDL_max(m_MinTargetDeviceMs, m_TargetDeviceMs - 5);
         m_CalmSeconds = 0;
     }
