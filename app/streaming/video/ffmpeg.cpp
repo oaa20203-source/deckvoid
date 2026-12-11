@@ -3486,8 +3486,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 char composed[96] = "";
                 if (m_CompositionToPickupFrames != 0) {
                     const double waitMs = m_CompositionToPickupSumUs / 1000.0 / m_CompositionToPickupFrames;
-                    snprintf(composed, sizeof(composed), "; game frame to %s about %.1f ms (host wait avg %.1f ms)",
-                             kind, capture.medianUs / 1000.0 + waitMs, waitMs);
+                    snprintf(composed, sizeof(composed), "; vs a local monitor: +%.1f ms (pickup minus composition avg %+.1f ms)",
+                             capture.medianUs / 1000.0 + waitMs, waitMs);
                 }
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Capture to %s: median %.1f ms, p95 %.1f ms, +/-%.1f ms (%zu of %zu frames seen on screen)%s",
@@ -3666,10 +3666,14 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             }
         }
         // !ink capture timing v2: host time from game composition to pickup
-        if (du->captureCompositionHostUs != 0 && du->captureStartHostUs >= du->captureCompositionHostUs &&
-                du->captureStartHostUs - du->captureCompositionHostUs < 1000000) {
-            m_CompositionToPickupSumUs += du->captureStartHostUs - du->captureCompositionHostUs;
-            m_CompositionToPickupFrames++;
+        // Signed: the composition time is the vblank DWM would show the frame
+        // at, so it can be up to a refresh AFTER pickup (negative wait)
+        if (du->captureCompositionHostUs != 0 && du->captureStartHostUs != 0) {
+            const int64_t waitUs = (int64_t)du->captureStartHostUs - (int64_t)du->captureCompositionHostUs;
+            if (waitUs > -1000000 && waitUs < 1000000) {
+                m_CompositionToPickupSumUs += waitUs;
+                m_CompositionToPickupFrames++;
+            }
         }
     }
 #endif
