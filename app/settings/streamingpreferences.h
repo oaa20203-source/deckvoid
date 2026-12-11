@@ -208,6 +208,7 @@ public:
     Q_PROPERTY(bool quitAppAfter MEMBER quitAppAfter NOTIFY quitAppAfterChanged)
     // Apollo-family hosts
     Q_PROPERTY(QString apolloClientName MEMBER apolloClientName NOTIFY apolloSettingsChanged)
+    Q_PROPERTY(QString wakeMacAddresses MEMBER wakeMacAddresses NOTIFY apolloSettingsChanged)
     Q_PROPERTY(int apolloVirtualDisplay MEMBER apolloVirtualDisplay NOTIFY apolloSettingsChanged)
     Q_PROPERTY(int apolloScaleFactor MEMBER apolloScaleFactor NOTIFY apolloSettingsChanged)
     Q_PROPERTY(int apolloClipboardSync MEMBER apolloClipboardSync NOTIFY apolloSettingsChanged)
@@ -300,6 +301,8 @@ public:
     bool enableMdns;
     bool quitAppAfter;
     QString apolloClientName;  // sent as devicename/clientName; defaults to the machine's host name
+    // Extra Wake-on-LAN MACs, comma separated, sent with every wake (NvComputer::wakeMacAddresses)
+    QString wakeMacAddresses;
     int apolloVirtualDisplay;  // -1 host decides, 0 physical display, 1 virtual display
     int apolloScaleFactor;     // percent, 20..200; 100 = native
     int apolloClipboardSync;   // ApolloClipboardSync::Mode: 0 off, 1 manual, 2 smart

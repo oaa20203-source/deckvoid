@@ -177,7 +177,11 @@ Item {
                 { "title": qsTr("Session"), "rows": [
                     tog(qsTr("Optimise game settings"), "gameOptimizations"), tog(qsTr("Quit app when the stream ends"), "quitAppAfter"),
                     { "type": "txt", "label": qsTr("Client name"),
-                      "get": function() { return P.apolloClientName }, "set": function(v) { P.apolloClientName = v } } ] },
+                      "get": function() { return P.apolloClientName }, "set": function(v) { P.apolloClientName = v } },
+                    // Sent with every wake, besides the MAC the PC reports (it reports
+                    // only the adapter it was reached through)
+                    { "type": "txt", "label": qsTr("Wake addresses"),
+                      "get": function() { return P.wakeMacAddresses }, "set": function(v) { P.wakeMacAddresses = v } } ] },
                 { "title": "Apollo", "rows": [
                     seg(qsTr("Display for launches"), "apolloVirtualDisplay", [qsTr("Host decides"), qsTr("Virtual"), qsTr("Physical")], [-1, 1, 0], true),
                     scale,

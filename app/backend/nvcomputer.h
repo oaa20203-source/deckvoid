@@ -54,6 +54,10 @@ public:
     bool
     wake() const;
 
+    // The MACs a wake sends to: this host's, and the ones typed in Settings
+    QVector<QByteArray> wakeMacAddresses() const;
+    static QVector<QByteArray> parseMacList(const QString& text);
+
     enum ReachabilityType
     {
         RI_UNKNOWN,
@@ -128,6 +132,9 @@ public:
     NvAddress ipv6Address;
     NvAddress manualAddress;
     QByteArray macAddress;
+    // Every other MAC this host has reported (a PC reports the adapter it was
+    // reached through, so Wi-Fi and Ethernet show up at different times)
+    QVector<QByteArray> otherMacAddresses;
     QString name;
     bool hasCustomName;
     QString uuid;

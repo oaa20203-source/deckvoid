@@ -25,6 +25,11 @@ Item {
     property var desktopApp: null   // started by the button on the PC tile
     property var tiles: []          // the other apps, most recently used first
     property bool devReady: false   // developer aid: show the PC as ready
+    property bool wakeFailed: false // the last wake got no answer in 90 s
+    Connections {
+        target: home.computerModel
+        function onWakeTimedOut(name) { if (home.hasPc && home.pc.name === name) home.wakeFailed = true }
+    }
 
     readonly property bool hasPc: pc !== null
     readonly property bool pcOnline: hasPc && (pc.online || devReady)
@@ -35,7 +40,8 @@ Item {
         if (!hasPc) return qsTr("No PC yet")
         if (devReady) return qsTr("Ready")
         if (pc.statusUnknown) return qsTr("Checking…")
-        if (!pc.online) return qsTr("Asleep")
+        if (!pc.online && pc.wakeSeconds >= 0) return qsTr("Waking… %1 s").arg(pc.wakeSeconds)
+        if (!pc.online) return wakeFailed ? qsTr("Asleep: no answer to the wake") : qsTr("Asleep")
         if (!pc.paired) return qsTr("Not paired")
         if (pc.runningApp !== "") return qsTr("Running %1").arg(pc.runningApp)
         return qsTr("Ready")
@@ -44,6 +50,7 @@ Item {
         if (!hasPc) return qsTr("Add a PC")
         if (devReady) return qsTr("Stream desktop")
         if (pc.statusUnknown) return ""
+        if (!pc.online && pc.wakeSeconds >= 0) return qsTr("Waking…")
         if (!pc.online) return pc.wakeable ? qsTr("Wake") : ""
         if (!pc.paired) return qsTr("Pair")
         return desktopApp ? qsTr("Stream desktop") : ""
@@ -91,6 +98,7 @@ Item {
             property bool online: model.online
             property bool paired: model.paired
             property bool wakeable: model.wakeable
+            property int wakeSeconds: model.wakeSeconds
             property bool statusUnknown: model.statusUnknown
             property string runningApp: model.runningApp
             onPairedChanged: home.pick()
@@ -186,7 +194,7 @@ Item {
     function primary() {
         if (!hasPc) window.showAddPc()
         else if (devReady || pc.statusUnknown) return
-        else if (!pc.online) { if (pc.wakeable) computerModel.wakeComputer(pc.idx) }
+        else if (!pc.online) { if (pc.wakeable && pc.wakeSeconds < 0) { wakeFailed = false; computerModel.wakeComputer(pc.idx) } }
         else if (!pc.paired) startPairing()
         else launch(desktopApp)
     }

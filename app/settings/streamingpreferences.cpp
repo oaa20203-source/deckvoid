@@ -53,6 +53,7 @@
 #define SER_MDNS "mdns"
 #define SER_QUITAPPAFTER "quitAppAfter"
 #define SER_APOLLOCLIENTNAME "apolloClientName"
+#define SER_WAKEMACS "wakemacs"
 #define SER_APOLLOVIRTUALDISPLAY "apolloVirtualDisplay"
 #define SER_APOLLOSCALEFACTOR "apolloScaleFactor"
 #define SER_APOLLOCLIPBOARDSYNC "apolloClipboardSync"
@@ -258,6 +259,7 @@ void StreamingPreferences::reload()
             defaultName.chop(6);
         }
         apolloClientName = settings.value(SER_APOLLOCLIENTNAME, defaultName).toString();
+        wakeMacAddresses = settings.value(SER_WAKEMACS).toString();
     }
     apolloVirtualDisplay = qBound(-1, settings.value(SER_APOLLOVIRTUALDISPLAY, -1).toInt(), 1);
     apolloScaleFactor = qBound(20, settings.value(SER_APOLLOSCALEFACTOR, 100).toInt(), 200);
@@ -519,6 +521,7 @@ void StreamingPreferences::save()
     settings.setValue(SER_MDNS, enableMdns);
     settings.setValue(SER_QUITAPPAFTER, quitAppAfter);
     settings.setValue(SER_APOLLOCLIENTNAME, apolloClientName);
+    settings.setValue(SER_WAKEMACS, wakeMacAddresses);
     settings.setValue(SER_APOLLOVIRTUALDISPLAY, apolloVirtualDisplay);
     settings.setValue(SER_APOLLOSCALEFACTOR, apolloScaleFactor);
     settings.setValue(SER_APOLLOCLIPBOARDSYNC, apolloClipboardSync);

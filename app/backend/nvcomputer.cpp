@@ -6,6 +6,7 @@
 #include "settings/compatfetcher.h"
 
 #include <QUdpSocket>
+#include <QRegularExpression>
 #include <QHostInfo>
 #include <QNetworkInterface>
 #include <QNetworkProxy>
@@ -13,6 +14,9 @@
 #define SER_NAME "hostname"
 #define SER_UUID "uuid"
 #define SER_MAC "mac"
+#define SER_OTHERMACS "othermacs"
+// Global, written by StreamingPreferences (Settings > Host > Wake-on-LAN addresses)
+#define SER_WAKEMACS "wakemacs"
 #define SER_LOCALADDR "localaddress"
 #define SER_LOCALPORT "localport"
 #define SER_REMOTEADDR "remoteaddress"
@@ -32,6 +36,12 @@ NvComputer::NvComputer(QSettings& settings)
     this->uuid = settings.value(SER_UUID).toString();
     this->hasCustomName = settings.value(SER_CUSTOMNAME).toBool();
     this->macAddress = settings.value(SER_MAC).toByteArray();
+    for (const QString& hex : settings.value(SER_OTHERMACS).toStringList()) {
+        const QByteArray mac = QByteArray::fromHex(hex.toLatin1());
+        if (mac.size() == 6) {
+            this->otherMacAddresses.append(mac);
+        }
+    }
     this->localAddress = NvAddress(settings.value(SER_LOCALADDR).toString(),
                                    settings.value(SER_LOCALPORT, QVariant(DEFAULT_HTTP_PORT)).toUInt());
     this->remoteAddress = NvAddress(settings.value(SER_REMOTEADDR).toString(),
@@ -85,6 +95,11 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     settings.setValue(SER_CUSTOMNAME, hasCustomName);
     settings.setValue(SER_UUID, uuid);
     settings.setValue(SER_MAC, macAddress);
+    QStringList otherMacs;
+    for (const QByteArray& mac : otherMacAddresses) {
+        otherMacs.append(QString::fromLatin1(mac.toHex()));
+    }
+    settings.setValue(SER_OTHERMACS, otherMacs);
     settings.setValue(SER_LOCALADDR, localAddress.address());
     settings.setValue(SER_LOCALPORT, localAddress.port());
     settings.setValue(SER_REMOTEADDR, remoteAddress.address());
@@ -240,10 +255,58 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
     this->isSupportedServerVersion = CompatFetcher::isGfeVersionSupported(this->gfeVersion);
 }
 
+static bool sendWakePackets(QUdpSocket& sock, const QVector<QByteArray>& payloads,
+                            const QHostAddress& address, quint16 port)
+{
+    bool sent = false;
+    for (const QByteArray& payload : payloads) {
+        if (sock.writeDatagram(payload, address, port) == payload.size()) {
+            sent = true;
+        }
+        else {
+            qWarning() << "WoL send to" << address.toString() << port << "failed:" << sock.error();
+        }
+    }
+    return sent;
+}
+
+QVector<QByteArray> NvComputer::parseMacList(const QString& text)
+{
+    QVector<QByteArray> macs;
+    for (QString item : text.split(QRegularExpression("[\\s,;]+"), Qt::SkipEmptyParts)) {
+        item.remove(QRegularExpression("[^0-9A-Fa-f]"));
+        const QByteArray mac = QByteArray::fromHex(item.toLatin1());
+        if (item.size() == 12 && mac.size() == 6 && !macs.contains(mac)) {
+            macs.append(mac);
+        }
+    }
+    return macs;
+}
+
+QVector<QByteArray> NvComputer::wakeMacAddresses() const
+{
+    QVector<QByteArray> macs;
+    {
+        QReadLocker readLocker(&lock);
+        if (!macAddress.isEmpty()) {
+            macs.append(macAddress);
+        }
+        for (const QByteArray& mac : otherMacAddresses) {
+            if (!macs.contains(mac)) {
+                macs.append(mac);
+            }
+        }
+    }
+    for (const QByteArray& mac : parseMacList(QSettings().value(SER_WAKEMACS).toString())) {
+        if (!macs.contains(mac)) {
+            macs.append(mac);
+        }
+    }
+    return macs;
+}
+
 bool NvComputer::wake() const
 {
-    QByteArray wolPayload;
-
     {
         QReadLocker readLocker(&lock);
 
@@ -251,23 +314,29 @@ bool NvComputer::wake() const
             qWarning() << name << "is already online";
             return true;
         }
+    }
 
-        if (macAddress.isEmpty()) {
-            qWarning() << name << "has no MAC address stored";
-            return false;
-        }
-
-        // Create the WoL payload
-        wolPayload.append(QByteArray::fromHex("FFFFFFFFFFFF"));
+    // One magic packet per MAC: the PC's Wi-Fi and Ethernet adapters each wake on their own
+    const QVector<QByteArray> macs = wakeMacAddresses();
+    if (macs.isEmpty()) {
+        qWarning() << name << "has no MAC address stored";
+        return false;
+    }
+    QVector<QByteArray> wolPayloads;
+    for (const QByteArray& mac : macs) {
+        QByteArray payload = QByteArray::fromHex("FFFFFFFFFFFF");
         for (int i = 0; i < 16; i++) {
-            wolPayload.append(macAddress);
+            payload.append(mac);
         }
-        Q_ASSERT(wolPayload.size() == 102);
+        Q_ASSERT(payload.size() == 102);
+        wolPayloads.append(payload);
+        qInfo().nospace().noquote() << "Waking " << name << " at MAC " << mac.toHex(':');
     }
 
     // Ports used as-is
     const quint16 STATIC_WOL_PORTS[] = {
         9, // Standard WOL port (privileged port)
+        7, // Echo port, the other common WoL port
         47009, // Port opened by Moonlight Internet Hosting Tool for WoL (non-privileged port)
     };
 
@@ -343,12 +412,9 @@ bool NvComputer::wake() const
 
             // Send to all static ports
             for (quint16 port : STATIC_WOL_PORTS) {
-                if (sock.writeDatagram(wolPayload, address, port)) {
-                    qInfo().nospace().noquote() << "Sent WoL packet to " << name << " via " << address.toString() << ":" << port;
+                if (sendWakePackets(sock, wolPayloads, address, port)) {
+                    qInfo().nospace().noquote() << "Sent WoL packets to " << name << " via " << address.toString() << ":" << port;
                     success = true;
-                }
-                else {
-                    qWarning() << "Send failed:" << sock.error();
                 }
             }
 
@@ -366,13 +432,9 @@ bool NvComputer::wake() const
             for (quint16 basePort : basePorts) {
                 for (quint16 port : DYNAMIC_WOL_PORTS) {
                     port = (port - 47989) + basePort;
-
-                    if (sock.writeDatagram(wolPayload, address, port)) {
-                        qInfo().nospace().noquote() << "Sent WoL packet to " << name << " via " << address.toString() << ":" << port;
+                    if (sendWakePackets(sock, wolPayloads, address, port)) {
+                        qInfo().nospace().noquote() << "Sent WoL packets to " << name << " via " << address.toString() << ":" << port;
                         success = true;
-                    }
-                    else {
-                        qWarning() << "Send failed:" << sock.error();
                     }
                 }
             }
@@ -577,6 +639,18 @@ bool NvComputer::update(const NvComputer& that)
     if (!hasCustomName) {
         // Only overwrite the name if it's not custom
         ASSIGN_IF_CHANGED(name);
+    }
+    // Keep the MAC being replaced: it is the host's other adapter
+    if (!that.macAddress.isEmpty() && !this->macAddress.isEmpty() && this->macAddress != that.macAddress &&
+            !this->otherMacAddresses.contains(this->macAddress)) {
+        this->otherMacAddresses.append(this->macAddress);
+        changed = true;
+    }
+    for (const QByteArray& mac : that.otherMacAddresses) {
+        if (!this->otherMacAddresses.contains(mac)) {
+            this->otherMacAddresses.append(mac);
+            changed = true;
+        }
     }
     ASSIGN_IF_CHANGED_AND_NONEMPTY(macAddress);
     ASSIGN_IF_CHANGED_AND_NONNULL(localAddress);

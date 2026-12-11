@@ -2,6 +2,9 @@
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QDateTime>
+#include <QHash>
+#include <QTimer>
 
 class ComputerModel : public QAbstractListModel
 {
@@ -25,7 +28,8 @@ class ComputerModel : public QAbstractListModel
         RunningAppRole,        // name of the app this device is running on the host, or ""
         AddressRole,           // active address without the port
         VirtualDisplayRole,    // short summary, "" when the host has no virtual display
-        PermissionsSummaryRole // e.g. "Launch · Clipboard · Commands", "" when unknown
+        PermissionsSummaryRole, // e.g. "Launch · Clipboard · Commands", "" when unknown
+        WakeSecondsRole        // seconds since a wake was sent while waiting for the PC; -1 when not waking
     };
 
 public:
@@ -75,6 +79,8 @@ signals:
     void pairingCompleted(QVariant error);
     void connectionTestCompleted(int result, QString blockedPorts);
     void logsSent(bool ok, QString message);
+    // The PC did not answer within kWakeTimeoutSec of a wake
+    void wakeTimedOut(QString name);
 
 private slots:
     void handleComputerStateChanged(NvComputer* computer);
@@ -83,6 +89,16 @@ private slots:
 
 private:
     QString apolloDetails(const NvComputer* computer) const;
+    void sendWake(NvComputer* computer);
+    void wakeTick();
+
+    // A wake keeps going until the PC answers /serverinfo (ComputerManager polls
+    // every host every few seconds) or this many seconds pass; the magic packets
+    // are sent again every kWakeResendSec in case the first ones were missed
+    static constexpr int kWakeTimeoutSec = 90;
+    static constexpr int kWakeResendSec = 10;
+    QHash<NvComputer*, qint64> m_WakeStartedMs;
+    QTimer* m_WakeTimer = nullptr;
 
     QVector<NvComputer*> m_Computers;
     ComputerManager* m_ComputerManager;

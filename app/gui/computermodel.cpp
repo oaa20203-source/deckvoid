@@ -63,7 +63,11 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
     case BusyRole:
         return computer->currentGameId != 0;
     case WakeableRole:
-        return !computer->macAddress.isEmpty();
+        return !computer->wakeMacAddresses().isEmpty();
+    case WakeSecondsRole: {
+        const auto it = m_WakeStartedMs.constFind(computer);
+        return it == m_WakeStartedMs.constEnd() ? -1 : int((QDateTime::currentMSecsSinceEpoch() - it.value()) / 1000);
+    }
     case StatusUnknownRole:
         return computer->state == NvComputer::CS_UNKNOWN;
     case ServerSupportedRole:
@@ -214,6 +218,7 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[AddressRole] = "address";
     names[VirtualDisplayRole] = "virtualDisplay";
     names[PermissionsSummaryRole] = "permissionsSummary";
+    names[WakeSecondsRole] = "wakeSeconds";
 
     return names;
 }
@@ -269,12 +274,56 @@ private:
     NvComputer* m_Computer;
 };
 
+void ComputerModel::sendWake(NvComputer* computer)
+{
+    QThreadPool::globalInstance()->start(new DeferredWakeHostTask(computer));
+}
+
+// The Wake buttons all come here: send the magic packets, then wait for the PC
+// to answer, sending them again now and then (Omar, 2026-12-08)
 void ComputerModel::wakeComputer(int computerIndex)
 {
     Q_ASSERT(computerIndex < m_Computers.count());
+    NvComputer* computer = m_Computers[computerIndex];
 
-    DeferredWakeHostTask* wakeTask = new DeferredWakeHostTask(m_Computers[computerIndex]);
-    QThreadPool::globalInstance()->start(wakeTask);
+    sendWake(computer);
+    m_WakeStartedMs.insert(computer, QDateTime::currentMSecsSinceEpoch());
+    if (m_WakeTimer == nullptr) {
+        m_WakeTimer = new QTimer(this);
+        m_WakeTimer->setInterval(1000);
+        connect(m_WakeTimer, &QTimer::timeout, this, &ComputerModel::wakeTick);
+    }
+    m_WakeTimer->start();
+    emit dataChanged(createIndex(computerIndex, 0), createIndex(computerIndex, 0), { WakeSecondsRole });
+}
+
+void ComputerModel::wakeTick()
+{
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = m_WakeStartedMs.begin(); it != m_WakeStartedMs.end();) {
+        NvComputer* computer = it.key();
+        const int row = m_Computers.indexOf(computer);
+        const int seconds = int((nowMs - it.value()) / 1000);
+        bool done = row < 0 || computer->state == NvComputer::CS_ONLINE;
+        if (!done && seconds >= kWakeTimeoutSec) {
+            qInfo() << computer->name << "did not answer within" << kWakeTimeoutSec << "s of a wake";
+            emit wakeTimedOut(computer->name);
+            done = true;
+        }
+        else if (!done && seconds > 0 && seconds % kWakeResendSec == 0) {
+            sendWake(computer);
+        }
+        else if (done && row >= 0) {
+            qInfo() << computer->name << "answered" << seconds << "s after a wake";
+        }
+        it = done ? m_WakeStartedMs.erase(it) : std::next(it);
+        if (row >= 0) {
+            emit dataChanged(createIndex(row, 0), createIndex(row, 0), { WakeSecondsRole });
+        }
+    }
+    if (m_WakeStartedMs.isEmpty()) {
+        m_WakeTimer->stop();
+    }
 }
 
 void ComputerModel::sendLogsToHost(int computerIndex)
