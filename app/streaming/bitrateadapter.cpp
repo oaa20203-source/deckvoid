@@ -190,6 +190,10 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     int rttIndex = 0;
     int frozenTicks = 0;
     bool encoderPressureSeen = false;
+    bool sendStallsSeen = false;
+    int lastSendStalls = 0;
+    bool hostHasAbrStatus = false;
+    uint32_t abrStatusRetryTick = 0;
 
     NvHTTP http(computer);
     int64_t windowMins[kDelayBaselineWindows];
@@ -207,6 +211,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     {
         bool wireBudget = false, inPlace = false;
         if (http.getAbrCapabilities(2000, &wireBudget, &inPlace)) {
+            hostHasAbrStatus = true;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: host capabilities: wire_budget=%d in_place=%d", wireBudget, inPlace);
             if (inPlace) {
@@ -267,14 +272,31 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             }
         }
 
-        // How hard the host's encoder works: asked only where a boost is possible
-        if (state.inPlaceChanges && state.boostCeilingKbps > state.ceilingKbps &&
-                state.currentKbps >= state.ceilingKbps) {
-            window.encoderPressure = http.getAbrEncoderPressure(300);
+        // The host's view of the last window: send stalls (its socket backing
+        // up, before the round trip rises) and how hard its encoder works.
+        // Asked only of hosts with /api/abr/capabilities; a host that stops
+        // answering is asked again after a minute.
+        if (hostHasAbrStatus && state.tick >= abrStatusRetryTick) {
+            if (!http.getAbrStatus(300, &window.encoderPressure, &window.sendStalls)) {
+                abrStatusRetryTick = state.tick + 120;
+            }
             if (window.encoderPressure >= 0 && !encoderPressureSeen) {
                 encoderPressureSeen = true;
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Adaptive bitrate: host reports encoder pressure; busy scenes judged by it");
+            }
+            // "stalls" counts the last 2 s, so one stall shows in four windows in
+            // a row; only a rising count is a new stall (else the cut after
+            // the 2 s hold would repeat for the same stall)
+            if (window.sendStalls >= 0) {
+                const int reported = window.sendStalls;
+                window.sendStalls = std::max(0, reported - lastSendStalls);
+                lastSendStalls = reported;
+            }
+            if (window.sendStalls >= 0 && !sendStallsSeen) {
+                sendStallsSeen = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: host reports send stalls; any stall cuts at once");
             }
         }
 

@@ -490,13 +490,59 @@ private slots:
         // Sustained loss again within 30 s of going back: the knee for a minute
         clean(s, 10);
         QCOMPARE(sustainedLoss(s), 71500);
-        QCOMPARE(clean(s, 6), 75500);
-        QCOMPARE(clean(s, 100), 75500);
-        QCOMPARE(clean(s, 30), 84000);
-        // A cut long after the return goes straight back again
-        clean(s, 100);
+        QCOMPARE(clean(s, 18), 75500);    // 6 s clean, then the knee in two steps
+        QCOMPARE(clean(s, 90), 75500);
+        clean(s, 40);
+        QCOMPARE(s.currentKbps, 84000);     // after the rest, up in steps
+        // A cut long after the return (a minute held resets the failures) goes
+        // straight back again
+        clean(s, 130);
+        QCOMPARE(s.failedReturns, 0);
         sustainedLoss(s);
         QCOMPARE(clean(s, 6), 84000);
+    }
+
+    // Host advice: the link did not hold 60 Mbps, and the client kept jumping
+    // back to it within seconds
+    void failedReturnsWaitLongerAndClimbInSteps()
+    {
+        auto s = fresh(84000, 120, true);
+        sustainedLoss(s);                     // 71500
+        QCOMPARE(clean(s, 6), 84000);         // first return: one jump after 3 s
+        clean(s, 4);
+        sustainedLoss(s);                     // failed return 1: knee 75500 for 1 min
+        QCOMPARE(s.failedReturns, 1);
+        QCOMPARE(s.kneeRestTicks, 120);
+        QCOMPARE(clean(s, 11), 71500);        // 6 s clean needed now
+        QCOMPARE(clean(s, 1), 73500);         // half the gap to the knee
+        QCOMPARE(clean(s, 6), 75500);
+        clean(s, 120);                        // knee rest over: half the gap again, then all of it
+        QVERIFY(s.currentKbps == 84000 || s.currentKbps == 80000);
+        clean(s, 12);
+        QCOMPARE(s.currentKbps, 84000);
+        clean(s, 4);
+        sustainedLoss(s);                     // failed return 2: the knee rest doubles
+        QCOMPARE(s.failedReturns, 2);
+        QCOMPARE(s.kneeRestTicks, 240);
+        // A minute held at the user's bitrate resets it all
+        auto t = fresh(84000, 120, true);
+        t.failedReturns = 2;
+        t.ticksSinceRestore = 0;
+        clean(t, 120);
+        QCOMPARE(t.failedReturns, 0);
+    }
+
+    void hostSendStallsCutAtOnceAndBlockRaises()
+    {
+        auto s = fresh(60000, 120, true);
+        Window w = win(60);
+        w.sendStalls = 1;
+        QCOMPARE(step(s, w), 51000);
+        QCOMPARE(QString(s.cutReason), QString("host send stalls (in the last 2 s)"));
+        // No step up while stalls continue (no new cut during the hold either)
+        for (int i = 0; i < 20; i++) step(s, w);
+        QVERIFY(s.currentKbps <= 51000);
+        QCOMPARE(clean(s, 6), 60000);
     }
 
     void inPlaceHostsPauseAfterAnIsolatedLoss()

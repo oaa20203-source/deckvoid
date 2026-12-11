@@ -238,7 +238,9 @@ public:
     // when the host does not report it (unknown), 1 when the encoder is losing
     // detail (a tenth of the window's frames near its max QP, or average QP in
     // the top quarter of its range), 0 otherwise.
-    int getAbrEncoderPressure(int timeoutMs);
+    // Also reads "send": {"stalls": <send-buffer stalls in the last 2 s>} into
+    // *sendStalls (-1 when absent). Returns false when the request failed.
+    bool getAbrStatus(int timeoutMs, int* encoderPressure, int* sendStalls);
 
     QImage
     getBoxArt(int appId);

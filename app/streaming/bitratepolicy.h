@@ -39,10 +39,17 @@
 // Stepping up depends on the host (BitrateAdapter finds out by watching for a
 // keyframe after each change):
 // - In-place hosts change the bitrate on the next frame without a keyframe, so
-//   recovery is one step: after 3 clean seconds, once the network delay has
+//   recovery is quick: after 3 clean seconds, once the network delay has
 //   settled (under 20 ms over its baseline), the bitrate goes straight back to
-//   the user's. Only if that fails again within 30 s does it rest at the knee
-//   (90% of the rate that failed) for a minute before trying again.
+//   the user's. A return that fails within 30 s rests at the knee (90% of the
+//   rate that failed) for 1 minute, doubling with each failure in a row (up to
+//   8 minutes); the clean time before a return doubles too (3, 6, 12 s), and
+//   later returns climb in halves of the gap instead of one jump. A minute
+//   held at the user's bitrate resets this. (Host advice: the encoder settles
+//   in a few hundred ms; avoid up-down-up within seconds.)
+// - Host send stalls (its socket buffer full past a retry: the Wi-Fi card
+//   backing up, seen before the round trip rises) cut at once like a delay
+//   spike, and block every step up while they last.
 // - Hosts that send a keyframe with every change (and hosts not yet identified)
 //   get few, large steps: the first step after a cut waits for 30 clean seconds,
 //   then +15% at most every 9 s up to the knee; a step under 4% is skipped. Above
@@ -84,6 +91,7 @@ public:
         uint32_t unrecoverableFrames = 0; // frames the network lost beyond repair, decoded or not
         int usedKbps = 0;               // what the received frames carried, as a bitrate (0 when unknown)
         int linkDelayMs = 0;            // control round trip above its baseline (0 when unknown)
+        int sendStalls = -1;            // host: send-buffer stalls in the last 2 s (-1 unknown)
         int encoderPressure = -1;       // host: 1 encoder losing detail, 0 not, -1 unknown
     };
 
@@ -113,6 +121,7 @@ public:
         uint32_t lossWindows[4] = {};   // loss events in each of the last 4 windows (2 s)
         int ticksSinceRestore = -1;     // in-place: windows since the jump back to the ceiling
         int kneeRestTicks = 0;          // in-place: windows left resting at the knee
+        int failedReturns = 0;          // in-place: returns to the user's bitrate that failed in a row
         int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
         // Why the last decide() cut, for the log (host item 18); "" when it did not
         const char* cutReason = "";

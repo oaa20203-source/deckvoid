@@ -707,15 +707,21 @@ NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace)
     }
 }
 
-int
-NvHTTP::getAbrEncoderPressure(int timeoutMs)
+bool
+NvHTTP::getAbrStatus(int timeoutMs, int* encoderPressure, int* sendStalls)
 {
+    *encoderPressure = -1;
+    *sendStalls = -1;
     try {
         const QString response = openConnectionToString(m_BaseUrlHttps, "api/abr/capabilities", nullptr,
                                                         timeoutMs, NvLogLevel::NVLL_NONE);
         const QJsonDocument doc = QJsonDocument::fromJson(response.toUtf8());
         if (!doc.isObject()) {
-            return -1;
+            return false;
+        }
+        const QJsonObject send = doc.object().value("send").toObject();
+        if (send.value("stalls").isDouble()) {
+            *sendStalls = send.value("stalls").toInt();
         }
         const QJsonObject encoder = doc.object().value("encoder").toObject();
         // "frames_at_qp_max": frames whose QP is within 10% of qp_max; with
@@ -724,20 +730,15 @@ NvHTTP::getAbrEncoderPressure(int timeoutMs)
         if (encoder.value("frames_at_qp_max").isDouble()) {
             const double atMax = encoder.value("frames_at_qp_max").toDouble();
             const double frames = encoder.value("frames").toDouble();
-            if (frames > 0 ? atMax >= 0.1 * frames : atMax > 0) {
-                return 1;
-            }
+            *encoderPressure = (frames > 0 ? atMax >= 0.1 * frames : atMax > 0) ? 1 : 0;
         }
-        if (encoder.value("avg_qp").isDouble() && encoder.value("qp_max").isDouble() &&
+        if (*encoderPressure != 1 && encoder.value("avg_qp").isDouble() && encoder.value("qp_max").isDouble() &&
                 encoder.value("qp_max").toDouble() > 0) {
-            return encoder.value("avg_qp").toDouble() >= 0.75 * encoder.value("qp_max").toDouble() ? 1 : 0;
+            *encoderPressure = encoder.value("avg_qp").toDouble() >= 0.75 * encoder.value("qp_max").toDouble() ? 1 : 0;
         }
-        if (encoder.value("frames_at_qp_max").isDouble()) {
-            return 0;
-        }
-        return -1;
+        return true;
     } catch (const std::exception&) {
-        return -1;
+        return false;
     }
 }
 

@@ -32,6 +32,8 @@ constexpr int kFastCleanTicks = 6;          // 3 s clean
 constexpr int kFastEveryTicks = 6;          // at most every 3 s
 constexpr int kRestoreFailTicks = 60;       // a cut within 30 s of going back failed the restore
 constexpr int kKneeRestTicks = 120;         // then rest at the knee for 1 min
+constexpr int kMaxKneeRestTicks = 960;      // doubling per failure in a row, up to 8 min
+constexpr int kReturnResetTicks = 120;      // 1 min held at the user's bitrate resets the failures
 
 // Keyframe hosts: every change costs a keyframe, so few and large steps
 constexpr int kSlowCleanTicks = 20;         // 10 s
@@ -73,6 +75,18 @@ constexpr int kAbsoluteFloorKbps = 8000; // the Deck profile floor (host CR 7)
 // The user asked never to go below 45 Mbps while their bitrate is at least that;
 // a bitrate set lower by hand keeps the share-based floor
 constexpr int kComfortFloorKbps = 45000;
+}
+
+namespace {
+// A cut within 30 s of going back to the user's bitrate: that return failed
+void noteCutAfterReturn(BitratePolicy::State& s)
+{
+    if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
+        s.failedReturns++;
+        s.kneeRestTicks = std::min(kMaxKneeRestTicks, kKneeRestTicks << std::min(s.failedReturns - 1, 3));
+    }
+    s.ticksSinceRestore = -1;
+}
 }
 
 int BitratePolicy::roundKbps(double kbps)
@@ -137,6 +151,9 @@ int BitratePolicy::decide(State& s, const Window& in)
     }
     if (s.ticksSinceRestore >= 0) {
         s.ticksSinceRestore++;
+        if (s.ticksSinceRestore >= kReturnResetTicks) {
+            s.failedReturns = 0;
+        }
     }
     if (s.kneeRestTicks > 0) {
         s.kneeRestTicks--;
@@ -175,8 +192,8 @@ int BitratePolicy::decide(State& s, const Window& in)
         s.capKbps = std::max(s.floorKbps, roundKbps(std::min(s.currentKbps, s.ceilingKbps) * kCapFactor));
         s.holdTicks = kHoldTicks;
         s.ticksSinceCut = 0;
-        s.ticksSinceRestore = -1;
-        s.kneeRestTicks = kKneeRestTicks;
+        noteCutAfterReturn(s);
+        s.kneeRestTicks = std::max(s.kneeRestTicks, kKneeRestTicks);
         s.lastLossEventTick = 0;
         for (auto& events : s.lossWindows) events = 0;
         s.cleanTicks = 0;
@@ -191,20 +208,18 @@ int BitratePolicy::decide(State& s, const Window& in)
     // A network delay spike: the link is overloaded before any video frame shows
     // it (seen: the round trip went from 30 to 150 ms 3 s before every frame was
     // being lost, at 90 Mbps). Cut at once, to below the user's bitrate.
-    if (w.linkDelayMs >= kLinkDelaySpikeMs && !holding) {
+    const bool stalled = w.sendStalls > 0;
+    if ((w.linkDelayMs >= kLinkDelaySpikeMs || stalled) && !holding) {
         const int next = std::max(s.floorKbps,
                                   std::min(roundKbps(s.ceilingKbps * kBackoffFactor),
                                            roundKbps(s.currentKbps * kBackoffFactor)));
         if (next < s.currentKbps) {
-            s.cutReason = "network delay spike (ms above the baseline)";
-            s.cutReasonValue = w.linkDelayMs;
+            s.cutReason = stalled ? "host send stalls (in the last 2 s)" : "network delay spike (ms above the baseline)";
+            s.cutReasonValue = stalled ? w.sendStalls : w.linkDelayMs;
             s.capKbps = std::max(s.floorKbps, roundKbps(std::min(s.currentKbps, s.ceilingKbps) * kCapFactor));
             s.holdTicks = kHoldTicks;
             s.ticksSinceCut = 0;
-            if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
-                s.kneeRestTicks = kKneeRestTicks;
-            }
-            s.ticksSinceRestore = -1;
+            noteCutAfterReturn(s);
             s.lastLossEventTick = 0;
             for (auto& events : s.lossWindows) events = 0;
             s.cleanTicks = 0;
@@ -297,10 +312,7 @@ int BitratePolicy::decide(State& s, const Window& in)
         s.lastLossEventTick = 0;
         for (auto& events : s.lossWindows) events = 0;
         // Going back to the user's bitrate failed again soon: rest at the knee
-        if (s.ticksSinceRestore >= 0 && s.ticksSinceRestore <= kRestoreFailTicks) {
-            s.kneeRestTicks = kKneeRestTicks;
-        }
-        s.ticksSinceRestore = -1;
+        noteCutAfterReturn(s);
         s.queueingTicks = 0;
         s.severeQueueingTicks = 0;
         s.rampWaitTicks = kSlowCleanTicksAfterCut;
@@ -340,7 +352,11 @@ int BitratePolicy::decide(State& s, const Window& in)
         return s.currentKbps;
     }
 
-    if (w.queueDelayMs < kQueueDelayCleanMs) {
+    if (stalled) {
+        // The host's socket is backing up: no step up
+        s.cleanTicks = 0;
+    }
+    else if (w.queueDelayMs < kQueueDelayCleanMs) {
         // Only a window that carried most of the expected frames says anything about the link
         if ((double)w.received >= s.expectedFramesPerWindow * kFullWindowShare) {
             s.cleanTicks++;
@@ -361,7 +377,10 @@ int BitratePolicy::decide(State& s, const Window& in)
         const bool boosting = s.demandTicks >= kDemandTicks && boostLimit > s.ceilingKbps &&
                               s.currentKbps >= s.ceilingKbps && w.linkDelayMs < kLinkDelayBoostFlatMs;
         const int limit = boosting ? boostLimit : s.ceilingKbps;
-        if (s.cleanTicks < kFastCleanTicks || s.ticksSinceChange < kFastEveryTicks ||
+        // Each failed return in a row doubles the clean time needed (3, 6, 12 s)
+        const int cleanNeeded = s.currentKbps < s.ceilingKbps ?
+                kFastCleanTicks << std::min(s.failedReturns, 2) : kFastCleanTicks;
+        if (s.cleanTicks < cleanNeeded || s.ticksSinceChange < kFastEveryTicks ||
                 s.currentKbps >= limit) {
             return s.currentKbps;
         }
@@ -372,7 +391,12 @@ int BitratePolicy::decide(State& s, const Window& in)
             if (w.linkDelayMs >= kLinkDelaySettledMs) {
                 return s.currentKbps;
             }
-            next = s.kneeRestTicks > 0 ? std::min(s.ceilingKbps, s.capKbps) : s.ceilingKbps;
+            const int target = s.kneeRestTicks > 0 ? std::min(s.ceilingKbps, s.capKbps) : s.ceilingKbps;
+            next = target;
+            if (s.failedReturns > 0 && target - s.currentKbps > target / 20) {
+                // After a failed return, climb in halves of the gap
+                next = std::min(target, roundKbps(s.currentKbps + std::max(1000, (target - s.currentKbps) / 2)));
+            }
             if (next <= s.currentKbps) {
                 return s.currentKbps;
             }
