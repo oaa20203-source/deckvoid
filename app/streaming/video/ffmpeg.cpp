@@ -461,6 +461,25 @@ void FFmpegVideoDecoder::reset()
 
     if (m_CurrentTestMode != TestMode::TestFrameOnly) {
         logVideoStats(m_GlobalVideoStats, "Global video stats");
+
+        // !ink: one line per stream to compare test streams (pairs with the
+        // host's end-of-stream summary)
+        {
+            double medianMs = -1, worstP95Ms = -1;
+            if (!m_CaptureMedianHistoryUs.empty()) {
+                std::vector<uint64_t> sorted = m_CaptureMedianHistoryUs;
+                std::sort(sorted.begin(), sorted.end());
+                medianMs = sorted[(sorted.size() - 1) / 2] / 1000.0;
+                worstP95Ms = m_CaptureWorstP95Us / 1000.0;
+            }
+            const auto& g = m_GlobalVideoStats;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Stream summary (client): capture to display median %.1f ms (worst 10 s p95 %.1f ms), "
+                        "late frames %u, frames %u, lost by network %.2f%%, dropped by pacing %.2f%%",
+                        medianMs, worstP95Ms, m_LateFrameCount, g.totalFrames,
+                        g.totalFrames ? 100.0 * g.networkDroppedFrames / g.totalFrames : 0.0,
+                        g.totalFrames ? 100.0 * g.pacerDroppedFrames / g.totalFrames : 0.0);
+        }
     }
     else {
         // Test-only decoders can't have any frames submitted
@@ -3483,6 +3502,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 capture.displayKind == Vrr13::PresentationTimeKind::DisplayEstimate ? "display estimate" :
                 "submit only";
             if (capture.valid) {
+                m_CaptureMedianHistoryUs.push_back(capture.medianUs);
+                m_CaptureWorstP95Us = std::max<uint64_t>(m_CaptureWorstP95Us, capture.p95Us);
                 char composed[96] = "";
                 if (m_CompositionToPickupFrames != 0) {
                     const double waitMs = m_CompositionToPickupSumUs / 1000.0 / m_CompositionToPickupFrames;
@@ -3655,6 +3676,9 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             LI_CAPTURE_CLOCK_ESTIMATE clock;
             if (du->captureStartHostUs != 0 && LiGetCaptureClockEstimate(du->captureStartHostUs, &clock)) {
                 pickupToReceivedUs = (int64_t)du->enqueueTimeUs - ((int64_t)du->captureStartHostUs + clock.offsetUs);
+            }
+            if (receiveUs > 50000 || pickupToReceivedUs > 50000) {
+                m_LateFrameCount++;
             }
             if ((receiveUs > 50000 || pickupToReceivedUs > 50000) && nowUs - m_LastLateFrameLogUs >= 2000000) {
                 m_LastLateFrameLogUs = nowUs;

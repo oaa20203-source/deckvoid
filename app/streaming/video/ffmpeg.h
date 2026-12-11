@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include "streaming/rtpspread.h"
 #include "streaming/streamgaplog.h"
 #include <atomic>
@@ -151,6 +153,9 @@ private:
     PacerTelemetrySnapshot m_LastPacerTelemetry;
     uint64_t m_LastCaptureLatencyLogUs = 0;
     uint64_t m_LastLateFrameLogUs = 0;
+    uint32_t m_LateFrameCount = 0;
+    std::vector<uint64_t> m_CaptureMedianHistoryUs;
+    uint64_t m_CaptureWorstP95Us = 0;
     int64_t m_CompositionToPickupSumUs = 0;
     uint64_t m_CompositionToPickupFrames = 0;
     PyroWavePacketLossWarning m_PyroWavePacketLossWarning;
