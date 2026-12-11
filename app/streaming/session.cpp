@@ -175,8 +175,43 @@ void Session::clStageFailed(int stage, int errorCode)
     emit s_ActiveSession->stageFailed(QString::fromLocal8Bit(LiGetStageName(stage)), errorCode, QString(failingPorts));
 }
 
+bool Session::shouldAutoResume() const
+{
+    if (qgetenv("INK_AUTO_RESUME") == "0" || !m_UnexpectedTermination || m_StreamStartedMs == 0) {
+        return false;
+    }
+    switch (m_TerminationError) {
+    case ML_ERROR_GRACEFUL_TERMINATION:
+    case ML_ERROR_NO_VIDEO_TRAFFIC:          // firewall/ports: retrying won't help
+    case ML_ERROR_PROTECTED_CONTENT:
+    case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
+    case ML_ERROR_FRAME_CONVERSION:          // host encoder error
+        return false;
+    default:
+        break;
+    }
+    // Only a stream that was really playing (10 s), so a bad start doesn't loop
+    const uint64_t endMs = m_StreamEndedMs ? m_StreamEndedMs : SDL_GetTicks64();
+    return endMs > m_StreamStartedMs + 10000;
+}
+
+Session* Session::createResumeSession()
+{
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Auto-resume: joining \"%s\" again after the connection dropped (error %d)",
+                qPrintable(m_App.name), m_TerminationError);
+    // Same construction as AppModel::createSessionForApp (per-host/app video settings)
+    auto session = new Session(m_Computer, m_App);
+    session->setApolloVirtualDisplay(m_ApolloVirtualDisplay);
+    auto* preferences = StreamingPreferences::get();
+    connect(session, &Session::connectionStarted, preferences,
+            [preferences, uuid = m_Computer->uuid, appId = m_App.id]() { preferences->recordUiPlay(uuid, appId); });
+    return session;
+}
+
 void Session::clConnectionTerminated(int errorCode)
 {
+    s_ActiveSession->m_TerminationError = errorCode;
+    s_ActiveSession->m_StreamEndedMs = SDL_GetTicks64();
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
 
@@ -2444,6 +2479,7 @@ bool Session::startConnectionAsync()
         BitrateAdapter::start(m_Computer, m_AbrCeilingKbps, m_StreamConfig.fps, m_StreamConfig.bitrate, boostKbps);
     }
     StreamGapLog::logClockAnchor();
+    m_StreamStartedMs = SDL_GetTicks64();
     emit connectionStarted();
     return true;
 }

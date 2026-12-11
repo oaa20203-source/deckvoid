@@ -130,6 +130,12 @@ public:
     void setApolloVirtualDisplay(int value) { m_ApolloVirtualDisplay = value; }
     Q_INVOKABLE void start();
     Q_INVOKABLE void interrupt();
+    // !ink auto-resume: true when this stream ran for a while and then dropped
+    // for a network reason (not a host error or a quit), so the GUI should
+    // join the same game again at once. INK_AUTO_RESUME=0 turns it off.
+    Q_INVOKABLE bool shouldAutoResume() const;
+    // A new session for the same host and game, for auto-resume
+    Q_INVOKABLE Session* createResumeSession();
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
@@ -347,6 +353,9 @@ private:
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
+    int m_TerminationError = 0;
+    uint64_t m_StreamStartedMs = 0;
+    uint64_t m_StreamEndedMs = 0;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;

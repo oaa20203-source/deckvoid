@@ -117,10 +117,34 @@ Item {
         window.visible = true
     }
 
+    // !ink auto-resume: a stream that dropped mid-game joins the same game
+    // again by itself (up to 3 times in 2 minutes) instead of returning to
+    // the app list. Decided here, done once the old session is torn down.
+    property bool autoResumePending: false
+    property int autoResumeCount: 0
+    property double autoResumeWindowStart: 0
+
     function sessionFinished(portTestResult)
     {
         startSessionTimer.stop()
         launchWarningText = ""
+
+        if (!quitAfter && !quitting && session && session.shouldAutoResume()) {
+            const now = Date.now()
+            if (now - autoResumeWindowStart > 120000) {
+                autoResumeWindowStart = now
+                autoResumeCount = 0
+            }
+            if (autoResumeCount < 3) {
+                autoResumeCount++
+                autoResumePending = true
+                streamSegueErrorDialog.text = ""
+                stageText = qsTr("Connection dropped, rejoining %1...").arg(appName)
+                launchUiVisible = true
+                window.visible = true
+                return
+            }
+        }
 
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
@@ -155,6 +179,23 @@ Item {
 
     function sessionReadyForDeletion()
     {
+        if (autoResumePending) {
+            autoResumePending = false
+            const next = Qt.createComponent("StreamSegue.qml").createObject(stackView, {
+                "appName": appName,
+                "artwork": artwork,
+                "artworkModel": artworkModel,
+                "appId": appId,
+                "session": session.createResumeSession(),
+                "isResume": true,
+                "autoResumeCount": autoResumeCount,
+                "autoResumeWindowStart": autoResumeWindowStart
+            })
+            session = null
+            gc()
+            stackView.replace(segue, next)
+            return
+        }
         // Garbage collect the Session object since it's pretty heavyweight
         // and keeps other libraries (like SDL_TTF) around until it is deleted.
         session = null
