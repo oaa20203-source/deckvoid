@@ -3,6 +3,7 @@
 #include "dxgipresent.h"
 #include "dxgiwaitable.h"
 #include "d3d11composition.h"
+#include "d3d11decodecompletion.h"
 #include "d3d11pyrowave.h"
 #include "d3d11presentpolicy.h"
 #include "ivrrframepresenter.h"
@@ -13,6 +14,7 @@
 #include <dxgi1_6.h>
 
 #include <memory>
+#include <thread>
 
 extern "C" {
 #include <libavutil/hwcontext_d3d11va.h>
@@ -31,19 +33,29 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary**) override;
     virtual bool prepareDecoderContextInGetFormat(AVCodecContext* context, AVPixelFormat pixelFormat) override;
     virtual void renderFrame(AVFrame* frame) override;
+    void renderFrameWithCaptureTiming(AVFrame* frame, const CapturePresentObserver& observer) override;
     virtual IVrrFramePresenter* getVrrFramePresenter() override;
 
     // DXGI can switch to interval one; composition always provides native
     // presentation ordering. Both can honor a protected slot without a CPU floor.
     virtual bool canLatchAdaptivePresent() const override { return true; }
-    bool alwaysSynchronizesAdaptivePresent() const override { return m_CompositionPresenter.active(); }
+    // A VRR display flips each frame as it is presented; fixed refresh with
+    // V-Sync waits for a refresh.
+    bool alwaysSynchronizesAdaptivePresent() const override {
+        return m_CompositionPresenter.active() || (m_DecoderParams.enableVsync && !m_DecoderParams.vrrDisplay);
+    }
     bool supportsScheduledPresentation() const override { return m_CompositionPresenter.active(); }
+    bool probeNativePresentation(bool, bool borderless) override;
+    bool supportsUltraLowLatencyVrr() const override { return m_CompositionPresenter.active(); }
+    bool supportsGapRefresh() const override { return m_CompositionGapRefresh; }
+    void refreshDisplayedFrame(uint64_t priorId, uint64_t nextSlotUs, uint64_t periodUs) override;
     void clearScheduledPresentation() override;
     void interruptFrameWait(bool stopping) override { m_DxgiAdmission.interrupt(stopping); }
     virtual VrrFallbackReason checkSupport() const override;
     virtual uint64_t captureDecodeBoundary() override;
     uint64_t waitForDecode(AVFrame* frame, uint64_t decodeBoundary) override;
     VrrDecodeReadiness observeDecodeReadiness(AVFrame* frame, uint64_t decodeBoundary) override;
+    void prepareBeforeDecodeReady(AVFrame* frame) override;
     virtual VrrPrepareResult prepareFrame(AVFrame* frame,
                                           uint64_t decodeBoundary) override;
     virtual VrrPresentFeedback presentAdaptive(
@@ -75,6 +87,13 @@ private:
 
     bool setupRenderingResources();
     bool m_CompositionRequested = false;
+    bool m_CompositionQueueBeforeReady = false;
+    bool m_CompositionOverlapRenderSetup = false;
+    bool m_CompositionGapRefresh = false;
+    uint64_t m_AcceptedGapRefreshes = 0;
+    uint64_t m_PyroWaveSetupFence = 0;
+    uint64_t m_OverlappedRenderSetups = 0;
+    uint64_t m_OverlappedRenderSetupUs = 0;
     Microsoft::WRL::Wrappers::HandleT<Microsoft::WRL::Wrappers::HandleTraits::HANDLENullTraits> m_DxgiFrameLatencyHandle;
     DxgiWaitable::Admission m_DxgiAdmission;
     bool m_DxgiWaitableActive = false;
@@ -92,7 +111,8 @@ private:
     bool initializeVrrPresentReadyFence();
     bool beginVrrPresentReady();
     bool finishVrrPresentReady(bool releasePresentationWhileWaiting);
-    HRESULT presentPreparedFrame(const DxgiPresentParameters& parameters);
+    HRESULT presentPreparedFrame(const DxgiPresentParameters& parameters,
+                                 VrrPresentFeedback* capture = nullptr);
     UINT legacyPresentFlags() const;
     void initializeVrrPresentationState(SDL_Window* window,
                                         DXGI_SWAP_CHAIN_DESC1* swapChainDesc);
@@ -113,6 +133,7 @@ private:
     void bindVideoVertexBuffer(bool frameChanged, AVFrame* frame);
     bool renderVideo(AVFrame* frame, uint64_t decodeBoundary = 0);
     bool renderPyroWaveVideo(AVFrame* frame, PyroWaveFrameRef* ref);
+    void bindPyroWaveRenderState(AVFrame* frame);
     VrrDecodeReadiness waitForPyroWaveDecode(const PyroWaveFrameRef* ref);
     bool isPyroWave() const { return (m_DecoderParams.videoFormat & VIDEO_FORMAT_MASK_PYROWAVE) != 0; }
     bool checkDecoderSupport(IDXGIAdapter* adapter);
@@ -237,6 +258,14 @@ private:
     UINT64 m_VrrPresentReadyFenceValue;
     HANDLE m_VrrPresentReadyFenceEvent;
     HANDLE m_VrrDecodeReadyEvent;
+    // Timestamps every decode-to-render fence completion as it happens, for
+    // frames the pacing worker collects after their decode has finished.
+    void startDecodeCompletionWatch();
+    void stopDecodeCompletionWatch();
+    D3D11DecodeCompletion::Log m_DecodeCompletionLog;
+    std::thread m_DecodeCompletionThread;
+    HANDLE m_DecodeCompletionEvent = nullptr;
+    HANDLE m_DecodeCompletionStopEvent = nullptr;
     bool m_VrrPresentReadyAvailable;
     bool m_VrrGpuReadyAttempted;
     bool m_VrrGpuReadySignalResultValid;

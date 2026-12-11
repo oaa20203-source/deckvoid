@@ -13,6 +13,8 @@ SUBDIRS += dxgipresent
 
 presentationclock.file = $$PWD/presentationclock.pro
 SUBDIRS += presentationclock
+captureclock.file = $$PWD/captureclock.pro
+SUBDIRS += captureclock
 tracemetrics.file = $$PWD/tracemetrics.pro
 SUBDIRS += tracemetrics
 compositionpresentpolicy.file = $$PWD/compositionpresentpolicy.pro
@@ -107,6 +109,13 @@ phasetrajectory.file = $$PWD/phasetrajectory.pro
 SUBDIRS += phasetrajectory
 inputgoalintegration.file = $$PWD/inputgoalintegration.pro
 SUBDIRS += inputgoalintegration
+# Synthetic buffer development gate and extended historical regression contracts.
+buffersim.file = $$PWD/buffersim.pro
+bufferregressions.file = $$PWD/bufferregressions.pro
+SUBDIRS += buffersim bufferregressions
+# Fixed-refresh presentation through the shared adaptive buffer.
+fixedrefresh.file = $$PWD/fixedrefresh.pro
+SUBDIRS += fixedrefresh
 
 performancestats.file = $$PWD/performancestats.pro
 SUBDIRS += performancestats

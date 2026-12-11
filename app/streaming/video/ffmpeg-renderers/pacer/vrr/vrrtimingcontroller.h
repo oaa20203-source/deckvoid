@@ -10,6 +10,9 @@
 #include "intervalbuffer.h"
 #include "inputbuffer.h"
 #include "phasetrajectory.h"
+#include "receivedeadline.h"
+#include "rollingquantile.h"
+#include "refreshslots.h"
 
 #include <cstddef>
 #include <algorithm>
@@ -18,6 +21,7 @@
 #include <deque>
 #include <map>
 #include <limits>
+#include <optional>
 #include <vector>
 
 // This list is also the replay/trace parameter schema. Keeping the JSON name,
@@ -46,6 +50,7 @@
     /* Input-buffer learning ignores the largest `trim` requirements until the */ \
     /* profile tail is supported. */ \
     X(uint64_t, playout_input_percentile_enabled, playoutInputPercentileEnabled, 0) \
+    X(uint64_t, playout_vrr18_interval_feedback, playoutVrr18IntervalFeedback, 0) \
     /* Only preventable input misses that caused an interval hitch score/grow. */ \
     /* Stable target adaptation is independent of miss eligibility. */ \
     X(uint64_t, playout_input_goal_window_us, playoutInputGoalWindowUs, 0) \
@@ -80,6 +85,9 @@
     X(size_t, playout_interval_initial_minimum_samples, playoutIntervalInitialMinimumSamples, 2) \
     X(uint64_t, playout_mean_miss_hold_us, playoutMeanMissHoldUs, 4000000) \
     X(uint64_t, playout_mean_miss_release_us_per_second, playoutMeanMissReleaseUsPerSecond, 200) \
+    /* Time constant for reducing release speed as the interval buffer nears its floor. */ \
+    X(uint64_t, playout_interval_release_tau_us, playoutIntervalReleaseTauUs, 0) \
+    X(uint64_t, playout_interval_taper_hold_us, playoutIntervalTaperHoldUs, 0) \
     /* Nonzero floors the adaptive playout delay at this per-mille percentile */ \
     /* of recent timestamp-playout ready offsets (decode completion after the */ \
     /* mapped source slot), so release cannot drain below what current frames */ \
@@ -158,6 +166,8 @@
     X(uint64_t, playout_delay_start_period_per_mille, playoutDelayStartPeriodPerMille, 0) \
     X(uint64_t, playout_delay_maximum_period_per_mille, playoutDelayMaximumPeriodPerMille, 0) \
     X(uint64_t, playout_offset_reseed_frames, playoutOffsetReseedFrames, 1) \
+    /* Older captures kept the nominal deadline across a non-native reseed. */ \
+    X(uint64_t, playout_reseed_nominal_target, playoutReseedNominalTarget, 0) \
     X(uint64_t, playout_delay_slew_across_bands, playoutDelaySlewAcrossBands, 0) \
     X(uint64_t, playout_prepare_on_arrival, playoutPrepareOnArrival, 0) \
     X(uint64_t, render_start_after_submission_us, renderStartAfterSubmissionUs, 0) \
@@ -189,6 +199,7 @@
     X(uint64_t, maximum_render_wake_lead_us, maximumRenderWakeLeadUs, 2000) \
     X(uint64_t, maximum_target_wake_lead_us, maximumTargetWakeLeadUs, 500) \
     X(uint64_t, minimum_guard_us, minimumGuardUs, 100) \
+    X(uint64_t, unlatched_guard_uses_source_slack, unlatchedGuardUsesSourceSlack, 0) \
     X(uint64_t, latch_enter_headroom_us, latchedPresentationHeadroomUs, 225) \
     X(uint64_t, latch_exit_headroom_us, latchedPresentationExitHeadroomUs, 400) \
     X(size_t, cadence_stability_latch_frames, cadenceStabilityLatchFrames, 64) \
@@ -232,11 +243,13 @@
     X(uint64_t, preparation_initial_sample_excluded, preparationInitialSampleExcluded, 0) \
     X(uint64_t, preparation_prediction_lead, preparationPredictionLead, 0) \
     X(uint64_t, playout_delay_start_seed_us, playoutDelayStartSeedUs, 0) \
+    X(uint64_t, playout_delay_start_seed_valid, playoutDelayStartSeedValid, 0) \
     X(uint64_t, playout_epoch_rate_ratio_per_mille, playoutEpochRateRatioPerMille, 0) \
     X(uint64_t, playout_epoch_sustain_us, playoutEpochSustainUs, 0) \
     X(uint64_t, playout_delay_decrease_slew_us, playoutDelayDecreaseSlewUs, 0) \
     X(uint64_t, playout_epoch_confirm_us, playoutEpochConfirmUs, 0) \
     X(uint64_t, playout_smoothing_readiness_bound, playoutSmoothingReadinessBound, 0) \
+    X(uint64_t, bound_unlatched_source_correction, boundUnlatchedSourceCorrection, 0) \
     /* Native future deadlines use the logical display clock, not CPU enqueue. */ \
     X(uint64_t, native_scheduled_presentation, nativeScheduledPresentation, 0) \
     /* Worker-paced smoothing uses its own bounded retiming law, not T/second. */ \
@@ -246,7 +259,13 @@
     /* Recorded display-ceiling recovery behavior. */ \
     X(uint64_t, playout_ceiling_phase_replacement, playoutCeilingPhaseReplacement, 0) \
     /* Normalize short paced sends only for offset learning. */ \
-    X(uint64_t, playout_offset_send_span_normalization, playoutOffsetSendSpanNormalization, 0)
+    X(uint64_t, playout_offset_send_span_normalization, playoutOffsetSendSpanNormalization, 0) \
+    /* Fixed refresh shows a frame on the first refresh whose cutoff it made. */ \
+    /* 1: the worker keeps one frame per refresh and whole refreshes of lead */ \
+    /* (Frame Pacing, RefreshSlots); 3: the worker submits each frame when */ \
+    /* ready; 2: a compositor or native scheduler paces the frames. Each mode */ \
+    /* scores on the refresh grid. Zero: VRR and tearing. */ \
+    X(uint64_t, fixed_refresh_slots, fixedRefreshSlots, 0)
 
 // Current smoothing modes. Numeric values are serialized, not revision selectors.
 enum VrrSmoothingMode : uint64_t {
@@ -254,6 +273,9 @@ enum VrrSmoothingMode : uint64_t {
     VrrSmoothingWorkerPhaseLocked = 2,
     VrrSmoothingNativeToleranceBounded = 4,
     VrrSmoothingAbsorb = 7,
+    VrrSmoothingWorkerInterval = 8,
+    VrrSmoothingWorkerSourcePhase = 9,
+    VrrSmoothingWorkerCeilingBounded = 10,
 };
 
 // Every value that changes VRR policy remains replaceable by replay without
@@ -263,6 +285,24 @@ struct VrrTimingParameters {
     type memberName = defaultValue;
     VRR_TIMING_PARAMETER_FIELDS(VRR_DECLARE_TIMING_PARAMETER)
 #undef VRR_DECLARE_TIMING_PARAMETER
+
+    // Revision 1 retained a full refresh of spacing for the historical tearing
+    // experiment. Revision 2 submits at the buffered source deadline.
+    // A worker-paced fixed refresh plan owns spacing on the refresh grid, not
+    // on the previous CPU submission.
+    bool fixedRefreshWorkerPaced() const { return fixedRefreshSlots == 1 || fixedRefreshSlots == 3; }
+    bool enforceScanoutSpacing() const { return playoutAdaptiveOnly < 2 && !fixedRefreshWorkerPaced(); }
+
+    bool usesWorkerSourcePhase() const
+    {
+        return smoothingMode == VrrSmoothingWorkerSourcePhase || smoothingMode == VrrSmoothingWorkerCeilingBounded;
+    }
+
+    bool nativeScheduledAbsorb() const
+    {
+        return nativeScheduledPresentation && smoothingMode == VrrSmoothingAbsorb &&
+               playoutSmoothingOwnMovement;
+    }
 };
 
 // Stable serialization of the effective policy for calibration identity.
@@ -272,7 +312,7 @@ std::string vrrCalibrationPolicy(const VrrTimingParameters& parameters);
 // the replay baseline. Candidate replay configs may still override any field.
 VrrTimingParameters vrrTimingParametersForSession(
     const VrrSessionConfig& config, bool nativeSynchronizedPresentation = false,
-    bool nativeScheduledPresentation = false);
+    bool nativeScheduledPresentation = false, bool allowUnlatchedTearing = false);
 
 struct VrrTimingDiagnostics {
     int64_t readinessPhaseUs = 0;
@@ -374,7 +414,9 @@ struct VrrTimingDecision {
     bool rebased = false;
 };
 
+namespace VrrSim { struct BufferCapTrial; }
 class VrrTimingController {
+    friend struct VrrSim::BufferCapTrial;
 public:
     // A blocking wait measures producer work only when collection started
     // promptly after decoder output. A late poll includes our own queue time.
@@ -467,9 +509,11 @@ public:
     uint64_t estimatedCadenceHitches() const { return m_EstimatedCadenceHitches; }
     uint64_t nativeCadenceHitches() const { return m_NativeCadenceHitches; }
     Vrr13::SmoothnessFeedback::Sample smoothnessSample(const VrrTimingDecision& decision) const;
+    Vrr13::RefreshSlots::Stats refreshSlotStats() const { return m_RefreshSlots.stats(); }
     Vrr13::IntervalBuffer::Stats intervalStats() const {
         auto stats = m_IntervalBuffer.stats();
         stats.inputPercentileEnabled = m_Parameters.playoutInputPercentileEnabled != 0;
+        stats.refreshQuantized = m_Parameters.fixedRefreshSlots != 0 && m_RefreshSlots.gridValid();
         if (stats.inputPercentileEnabled) {
             stats.inputPercentile = m_InputBuffer.stats();
             // Report the session's trailing actual outcomes across
@@ -551,13 +595,17 @@ public:
     const VrrTimingParameters& parameters() const;
     VrrTimingDiagnostics diagnostics() const;
     const Vrr13::Reserve& playoutHistory() const { return m_PlayoutHistory; }
+    std::optional<uint64_t> startDelayForCache(std::vector<uint64_t>& settledSamples) const;
     bool loadPlayoutHistory(const std::vector<int64_t>& profile) {
         return !m_HaveTimeline && m_PlayoutHistory.loadProfile(profile);
     }
     // Start at the delay a previous session with the same calibration key
     // settled at. Recorded as a parameter so replay reproduces the start.
     void seedPlayoutDelayStart(uint64_t delayUs) {
-        if (!m_HaveTimeline) m_Parameters.playoutDelayStartSeedUs = delayUs;
+        if (!m_HaveTimeline) {
+            m_Parameters.playoutDelayStartSeedUs = delayUs;
+            m_Parameters.playoutDelayStartSeedValid = 1;
+        }
     }
     uint64_t playoutQueueLimitUs() const;
     bool latencyFixActive() const { return m_LatencyFixActive; }
@@ -603,14 +651,24 @@ private:
         uint64_t deferredGpuReadyUs = 0;
         uint64_t preparationCompleteUs = 0;
         uint64_t intervalIntendedUs = 0;
+        uint64_t smoothedRtpSlotUs = 0;
+        uint64_t independentReadyUs = 0;
+        uint64_t intervalSpacingFloorUs = 0, intervalScanoutFloorUs = 0;
+        bool intervalFloorFollowsSubmission = false;
         uint64_t inputSlotUs = 0;
         uint64_t inputObservationUs = 0;
         int64_t inputReadinessBudgetUs = 0;
         int64_t inputRequiredUs = 0;
+        uint64_t blockedDecodeReadyUs = 0;
+        // Render time this frame's target already allows after its slot.
+        uint64_t inputRenderReserveUs = 0;
         int64_t inputClockOffsetUs = 0;
         bool inputValid = false;
+        bool intervalInputOnTime = false;
         bool intervalValid = false;
         bool trajectoryValid = false;
+        // Source interval of a continuous cadence, for refresh-quantized scoring.
+        uint64_t fixedRefreshSourceIntervalUs = 0;
     };
 
     struct CadenceObservation {
@@ -656,7 +714,7 @@ private:
     void updatePlayoutDelay(const PacedFrame& frame,
                             const CadenceObservation& cadence,
                             bool rebased, int64_t readyOffsetUs,
-                            uint64_t nowUs);
+                            uint64_t nowUs, Vrr13::IntervalBuffer::FrameMovement movement);
     uint64_t effectivePlayoutDelayUs() const;
     // Cadence smoothing: returns the signed adjustment to add to the raw
     // mapped slot for this frame, tracking the source period and pulling
@@ -669,6 +727,7 @@ private:
     // moves the smoothed schedule later by the recent shortfall that exceeds
     // the tolerated lateness; it is zero unless its parameters enable it.
     bool smoothingReserveEnabled() const;
+    bool hasVariableSourceCadence() const;
     int64_t bufferedSmoothingUs(int64_t smoothingUs) const;
     void observeSmoothingReserve(bool engaged, int64_t shortfallUs,
                                  uint64_t nowUs);
@@ -680,7 +739,7 @@ private:
     void noteIntervalBufferEpoch(uint64_t atUs);
     void updatePlayoutHistory(const PacedFrame& frame,
                               const CadenceObservation& cadence,
-                              bool rebased, int64_t requiredUs, uint64_t nowUs);
+                              bool rebased, int64_t requiredUs, uint64_t nowUs, Vrr13::IntervalBuffer::FrameMovement movement);
     static uint64_t scaledPerMille(uint64_t value, uint64_t perMille);
 
     void clearTimeline(bool retainLearnedBudgets);
@@ -701,6 +760,8 @@ private:
                                  uint64_t frameDelta) const;
     bool acceptSourcePeriodQ16(uint64_t periodUsQ16);
     void anchorSourceTime(uint64_t sourceTimeUs);
+    void noteFixedRefreshPresentation(const Vrr13::PresentationObservation& observation);
+    void configureRefreshSlots();
     void updateLearnedBudgets();
     void updateReadinessModel();
     void applyReadinessBudget(bool acquireReserve,
@@ -717,6 +778,7 @@ private:
     uint64_t renderLeadFloorUs() const;
     uint64_t renderLeadCeilingUs() const;
     uint64_t readinessCeilingUs() const;
+    void updateUnlatchedGuard(const CadenceObservation& cadence);
     uint64_t guardCeilingUs() const;
     uint64_t latchedPresentationHeadroomUs() const;
     bool rateProtectedPresentation() const;
@@ -737,6 +799,8 @@ private:
     uint64_t m_ConfiguredStreamPeriodUs = 0;
     uint64_t m_ConfiguredStreamPeriodQ16 = 0;
     uint64_t m_DisplayPeriodUs = 0;
+    uint64_t m_ConfiguredBaseGuardUs = 0;
+    uint64_t m_UnlatchedGuardDebtUs = 0;
     uint64_t m_BaseGuardUs = 0;
     uint64_t m_GuardUs = 0;
 
@@ -819,9 +883,20 @@ private:
     int64_t m_InputDriftFitPpb = 0;
     std::map<unsigned int, PlayoutBand> m_PlayoutBands;
     Vrr13::Reserve m_PlayoutHistory;
+    std::optional<uint64_t> m_QualifiedStartDelayUs;
     Vrr13::WorkloadEpisode m_WorkloadEpisode;
     Vrr13::ReadinessPrediction m_ReadinessPrediction;
     Vrr13::IntervalBuffer m_IntervalBuffer;
+    // Fixed-refresh grid, refresh plan and whole-refresh lead.
+    Vrr13::RefreshSlots m_RefreshSlots;
+    // Cumulative source cadence on the refresh grid for interval scoring.
+    uint64_t m_FixedRefreshIntendedUs = 0;
+    bool m_FixedRefreshIntendedValid = false;
+    // Recent submissions, matched to their display reports by identity.
+    struct FixedRefreshSubmission { uint64_t id = 0, submissionUs = 0, displayUs = 0; };
+    std::array<FixedRefreshSubmission, 16> m_FixedRefreshSubmissions {};
+    size_t m_FixedRefreshSubmissionNext = 0;
+    uint64_t m_FixedRefreshLastDisplayUs = 0, m_FixedRefreshLastDisplayId = 0;
     Vrr13::InputGoalBuffer m_InputBuffer;
     // VRR headroom last applied to the input buffer; rescaled on rate change.
     uint64_t m_InputHeadroomUs = 0;
@@ -846,6 +921,7 @@ private:
     std::array<uint64_t, 64> m_DecodeGpuSamples {};
     size_t m_DecodeGpuNext = 0, m_DecodeGpuCount = 0;
     uint64_t m_DecodeGpuTypicalUs = 0;
+    VrrReceiveDeadline::RecentDuration m_ClientDecodeService;
     std::array<uint32_t, 512> m_SendSpanSamples {};
     size_t m_SendSpanNext = 0, m_SendSpanCount = 0;
     uint64_t m_SendSpanTypicalUs = 0;
@@ -886,6 +962,7 @@ private:
     int64_t m_SmoothedPeriodFeedbackRemainder = 0;
     // Whether this frame's slot came from the smoother rather than a reset.
     bool m_SmoothingEngaged = false;
+    bool m_VariableSourceSmoothing = false;
     // Retiming (excluding the reserve) given to the last scheduled frame; a
     // cadence reset eases from here when playoutSmoothingResetSlewUs is set.
     int64_t m_LastSmoothingRetimingUs = 0;
@@ -904,15 +981,15 @@ private:
 
     std::deque<CadenceSample> m_CadenceSamples;
     std::deque<CadenceSample> m_RateCandidateSamples;
-    std::deque<int64_t> m_ReadyOffsets;
+    Vrr13::BoundedTimingSamples<int64_t> m_ReadyOffsets;
     // playoutReadinessFloorPerMille: (submission, ready offset) window.
     std::deque<std::pair<uint64_t, int64_t>> m_ReadinessFloorSamples;
     uint64_t m_ReadinessFloorUs = 0;
     uint64_t m_ReadinessFloorUpdatedUs = 0;
-    std::deque<uint64_t> m_PreparationDurations;
+    Vrr13::BoundedTimingSamples<uint64_t> m_PreparationDurations;
     bool m_PreparationInitialSampleSeen = false;
-    std::deque<uint64_t> m_RenderSchedulerDelays;
-    std::deque<uint64_t> m_TargetSchedulerDelays;
+    Vrr13::BoundedTimingSamples<uint64_t> m_RenderSchedulerDelays;
+    Vrr13::BoundedTimingSamples<uint64_t> m_TargetSchedulerDelays;
 
     PendingFrame m_Pending;
 };

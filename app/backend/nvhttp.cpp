@@ -357,9 +357,9 @@ NvHTTP::startApp(QString verb,
                  bool clientVrrRequested,
                  const ApolloLaunchOptions& apollo,
                  QString& rtspSessionUrl,
-                 LaunchWarning::Code& launchWarning)
+                 LaunchWarning::Warning& launchWarning)
 {
-    launchWarning = LaunchWarning::Code::None;
+    launchWarning = {};
     int riKeyId;
 
     memcpy(&riKeyId, streamConfig->remoteInputAesIv, sizeof(riKeyId));
@@ -532,6 +532,17 @@ NvHTTP::getBoxArt(int appId)
     delete reply;
 
     return image;
+}
+
+bool NvHTTP::readPyroWaveTransport(const QString& serverInfo, pyrowave::bandwidth::transport_t& transport)
+{
+    bool validFec, validParity;
+    const int fec = getXmlString(serverInfo, "PyroWaveCriticalFecPercentage").toInt(&validFec);
+    const int parity = getXmlString(serverInfo, "PyroWaveMinParityShards").toInt(&validParity);
+    if (!validFec || fec < 0 || fec > 255 || !validParity || parity < 0 || parity > 255) return false;
+    transport.critical_fec_percentage = fec;
+    transport.min_parity_shards = parity;
+    return true;
 }
 
 QByteArray

@@ -26,8 +26,13 @@ MouseArea {
     Keys.onSpacePressed: hit.activated()
 
     // Drawn behind, and lifting, the control this sits in
+    // Reparented imperatively: a `parent: hit.parent` binding loops, because moving
+    // the glow out of the hit changes the hit's children while the binding runs.
+    Component.onCompleted: glowItem.parent = hit.parent
+    onParentChanged: if (glowItem) glowItem.parent = hit.parent
+
     GlassGlow {
-        parent: hit.parent
+        id: glowItem
         shown: hit.activeFocus
         card: hit.card
         surface: hit.surface

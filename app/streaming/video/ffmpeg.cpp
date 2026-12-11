@@ -1,7 +1,9 @@
 #include "streaming/bitrateadapter.h"
 #include "streaming/streamgaplog.h"
+#include <CaptureClock.h>
 #include <Limelight.h>
 #include "ffmpeg.h"
+#include "framecapturetimestamp.h"
 #include "performancestats.h"
 #include "videothreadpriority.h"
 #include "utils.h"
@@ -100,6 +102,12 @@ bool FFmpegVideoDecoder::isHardwareAccelerated()
     // PyroWave decodes on the GPU in Vulkan compute
     return m_PyroWaveActive || m_HwDecodeCfg != nullptr ||
             (getAVCodecCapabilities(m_VideoDecoderCtx->codec) & AV_CODEC_CAP_HARDWARE) != 0;
+}
+
+bool FFmpegVideoDecoder::probeNativePresentation(bool allowTearing, bool borderless) const
+{
+    auto* presenter = m_FrontendRenderer->getVrrFramePresenter();
+    return presenter && presenter->probeNativePresentation(allowTearing, borderless);
 }
 
 bool FFmpegVideoDecoder::isAlwaysFullScreen()
@@ -336,6 +344,15 @@ IFFmpegRenderer* FFmpegVideoDecoder::getBackendRenderer()
 {
     return m_BackendRenderer;
 }
+
+#ifdef Q_OS_DARWIN
+bool FFmpegVideoDecoder::probeUltraLowLatencyVrr() const
+{
+    SDL_assert(m_TestOnly);
+    auto* presenter = m_FrontendRenderer->getVrrFramePresenter();
+    return presenter != nullptr && presenter->probeUltraLowLatencyVrr();
+}
+#endif
 
 void FFmpegVideoDecoder::reset()
 {
@@ -667,7 +684,6 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
     if (testMode != TestMode::TestFrameOnly) {
         m_Pacer = new Pacer(m_FrontendRenderer);
         if (!m_Pacer->initialize(params->window, params->frameRate,
-                                 params->enableFramePacing || (params->enableVsync && (m_FrontendRenderer->getRendererAttributes() & RENDERER_ATTRIBUTE_FORCE_PACING)),
                                  params->enableVsync,
                                  params->enableVrr,
                                  params->vrrDisplayRefreshHz,
@@ -678,7 +694,7 @@ bool FFmpegVideoDecoder::completeInitialization(const AVCodec* decoder, enum AVP
                                      .arg(m_FrontendRenderer->getCalibrationIdentity())
                                      .arg(decoder != nullptr ? decoder->name : "pyrowave"),
                                  params->vrrLatencyMode, params->vrrTimingOptions,
-                                 params->absorbVrrMicrostutter)) {
+                                 params->vrrDisplay)) {
             return false;
         }
     }
@@ -707,6 +723,11 @@ bool FFmpegVideoDecoder::initializeAVCodecContext(const AVCodec* decoder, enum A
 
     // Always request low delay decoding
     m_VideoDecoderCtx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+    if (LiIsCaptureTimingEnabled()) {
+        m_VideoDecoderCtx->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
+    }
+#endif
 
     // Allow display of corrupt frames and frames missing references
     m_VideoDecoderCtx->flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT;
@@ -915,6 +936,10 @@ bool FFmpegVideoDecoder::initializeAVCodecContext(const AVCodec* decoder, enum A
 
 bool FFmpegVideoDecoder::finishRenderInitialization(PDECODER_PARAMETERS params)
 {
+    const int latencyMode = params->vrrLatencyMode >= 0 && params->vrrLatencyMode <= 2 ?
+        params->vrrLatencyMode : 1;
+    m_IncomingFrameTiming = IncomingFrameTiming(params->vrrTimingOptions.resolved(latencyMode));
+
     if ((params->videoFormat & VIDEO_FORMAT_MASK_H264) &&
             !(m_BackendRenderer->getDecoderCapabilities() & CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC)) {
 #ifdef HAVE_H264BITSTREAM
@@ -970,14 +995,6 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
     dst.networkDroppedFrames += src.networkDroppedFrames;
     dst.pacerDroppedFrames += src.pacerDroppedFrames;
     dst.decoderSkippedFrames += src.decoderSkippedFrames;
-    // Keep the latest 30-interval snapshot instead of widening its window when
-    // merging the one-second overlay windows or whole-session log statistics.
-    // A newer unavailable snapshot must also replace older valid evidence.
-    if (src.incomingTimingSequence > dst.incomingTimingSequence) {
-        dst.incomingTimingSequence = src.incomingTimingSequence;
-        dst.incomingTimingVarianceTicksSquared = src.incomingTimingVarianceTicksSquared;
-        dst.incomingTimingValid = src.incomingTimingValid;
-    }
     dst.vrrPacingDroppedFrames += src.vrrPacingDroppedFrames;
     dst.vrrEligibleFrames += src.vrrEligibleFrames;
     dst.vrrPrepareLateFrames += src.vrrPrepareLateFrames;
@@ -1039,6 +1056,7 @@ void FFmpegVideoDecoder::addVideoStats(VIDEO_STATS& src, VIDEO_STATS& dst)
     }
     dst.totalReassemblyTimeUs += src.totalReassemblyTimeUs;
     dst.totalDecodeTimeUs += src.totalDecodeTimeUs;
+    dst.totalDecodeHoldTimeUs += src.totalDecodeHoldTimeUs;
     dst.totalDecodeQueueTimeUs += src.totalDecodeQueueTimeUs;
     dst.totalClientProcessingTimeUs += src.totalClientProcessingTimeUs;
     dst.totalQueuePacingTimeUs += src.totalQueuePacingTimeUs;
@@ -1208,12 +1226,12 @@ void FFmpegVideoDecoder::syncPacerTelemetry()
     const auto& interval = snapshot.vrrReadiness.interval;
     const auto warning = Session::get()->clientPacingWarning().observe(LiGetMicroseconds(),
         snapshot.vrrActive && Session::get()->clientPacingWarningsEnabled(),
-        interval.initialCalibrationComplete && interval.evaluatedUs != 0,
+        interval.initialCalibrationComplete && interval.clientEvaluatedUs != 0,
         snapshot.vrrBufferCapUs != 0 && snapshot.vrrAppliedBufferUs >= snapshot.vrrBufferCapUs,
         interval.averageValid && interval.serviceOverloaded,
         delta(snapshot.vrrPacingDroppedFrames, m_LastPacerTelemetry.vrrPacingDroppedFrames) != 0 ||
         delta(snapshot.vrrPrepareLateFrames, m_LastPacerTelemetry.vrrPrepareLateFrames) != 0,
-        interval.qualityPercent());
+        interval.clientQualityPercent());
     Session::get()->getOverlayManager().setStatusMessage(Overlay::StatusSource::ClientPacing,
         ClientPacingWarning::message(warning, (m_VideoFormat & VIDEO_FORMAT_MASK_AV1) != 0,
             Session::get()->hevcPacingAlternative(), m_VrrUsesMaximumBuffer));
@@ -1231,6 +1249,36 @@ void FFmpegVideoDecoder::finalizeActiveVideoStats()
 }
 
 void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, int length, bool detailed)
+{
+    if (length <= 0) return;
+    const auto capture = m_Pacer && captureTimingRequested() ?
+        m_Pacer->captureLatencyStats() : CaptureLatencyStats{};
+    std::optional<double> latencyToPresent;
+    if (stats.framesWithHostProcessingLatency && stats.receivedFrames &&
+            stats.decodedFrames && stats.renderedFrames) {
+        latencyToPresent = PerformanceStats::estimateLatencyToPresent(
+            stats.totalHostProcessingLatency / (stats.framesWithHostProcessingLatency * 10.0),
+            stats.lastRtt,
+            stats.totalReassemblyTimeUs / (stats.receivedFrames * 1000.0),
+            (stats.totalDecodeTimeUs + stats.totalDecodeHoldTimeUs) / (stats.decodedFrames * 1000.0),
+            stats.totalClientProcessingTimeUs / (stats.renderedFrames * 1000.0));
+    }
+    const auto footer = PerformanceStats::formatGlassToGlass(capture, latencyToPresent);
+    const int footerLength = static_cast<int>(footer.size());
+    if (footerLength >= length) {
+        stringifyVideoStatsBody(stats, output, length, detailed);
+        return;
+    }
+
+    // Reserve the complete final row even for the detailed stats. A partial
+    // body line from truncation must never run into the latency row.
+    stringifyVideoStatsBody(stats, output, length - footerLength, detailed);
+    const char* newline = strrchr(output, '\n');
+    char* end = newline ? output + (newline - output) + 1 : output;
+    memcpy(end, footer.c_str(), footerLength + 1);
+}
+
+void FFmpegVideoDecoder::stringifyVideoStatsBody(VIDEO_STATS& stats, char* output, int length, bool detailed)
 {
     int offset = 0;
     const char* codecString;
@@ -1328,29 +1376,15 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
     if (stats.receivedFps > 0) {
         if (m_VideoDecoderCtx != nullptr || m_PyroWaveActive) {
-#ifdef DISPLAY_BITRATE
-            double avgVideoMbps = m_BwTracker.GetAverageMbps();
-            double peakVideoMbps = m_BwTracker.GetPeakMbps();
-#endif
-
             ret = snprintf(&output[offset],
                            length - offset,
                            "Video stream: %dx%d %.2f FPS (Codec: %s)\n"
-#ifdef DISPLAY_BITRATE
-                           "Bitrate: %.1f Mbps, Peak (%us): %.1f\n"
-#endif
-                           ,
+                           "Received video: %.1f Mbps\n",
                            m_VideoDecoderCtx != nullptr ? m_VideoDecoderCtx->width : m_OriginalVideoWidth,
                            m_VideoDecoderCtx != nullptr ? m_VideoDecoderCtx->height : m_OriginalVideoHeight,
                            stats.totalFps,
-                           codecString
-#ifdef DISPLAY_BITRATE
-                           ,
-                           avgVideoMbps,
-                           m_BwTracker.GetWindowSeconds(),
-                           peakVideoMbps
-#endif
-                           );
+                           codecString,
+                           m_BwTracker.GetAverageMbps());
             if (ret < 0 || ret >= length - offset) {
                 SDL_assert(false);
                 return;
@@ -1426,17 +1460,19 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
         offset += ret;
 
-        // A VRR budget overlaps measured pacing waits. Present the complete
-        // measured interval once, with included components and one denominator.
-        if (!advancedStats && (stats.vrrTelemetryActive || stats.vrrPresentedFrames)) {
-            const auto timing = PerformanceStats::formatClientTiming(
-                stats.totalClientProcessingTimeUs, stats.totalQueuePacingTimeUs,
-                stats.totalRenderingTimeUs, stats.renderedFrames);
-            ret = snprintf(&output[offset], length - offset, "%s", timing.c_str());
+        if (!advancedStats) {
+            const double receiveMs = stats.receivedFrames ?
+                stats.totalReassemblyTimeUs / (stats.receivedFrames * 1000.0) : 0;
+            ret = snprintf(&output[offset], length - offset,
+                           "Frame reassembly: %.2f ms\n"
+                           "Frame queue / render: %.2f / %.2f ms\n",
+                           receiveMs,
+                           stats.totalQueuePacingTimeUs / (stats.renderedFrames * 1000.0),
+                           stats.totalRenderingTimeUs / (stats.renderedFrames * 1000.0));
             if (ret < 0 || ret >= length - offset) { SDL_assert(false); return; }
             offset += ret;
         }
-        else if (!advancedStats || !stats.vrrPresentedFrames) {
+        else if (!stats.vrrPresentedFrames) {
             ret = snprintf(&output[offset], length - offset,
                            "Average frame queue delay: %.2f ms\n"
                            "Average rendering time (including monitor V-sync latency): %.2f ms\n",
@@ -1447,48 +1483,39 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         }
     }
 
-    // Host cadence remains useful in the compact overlay as well as the log.
-    {
-        if (stats.incomingTimingValid) {
-            const double smoothPercent = IncomingFrameTiming::smoothnessPercent(
-                stats.incomingTimingVarianceTicksSquared);
-            ret = snprintf(&output[offset], length - offset,
-                           "Incoming smoothness (host): %.2f%%\n", smoothPercent);
+    // The decoder owns this rolling history across its one-second stats windows.
+    if (const auto incoming = m_IncomingFrameTiming.score()) {
+        ret = snprintf(&output[offset], length - offset,
+                       "Host pacing: %.2f%%\n", *incoming);
+    }
+    else {
+        ret = snprintf(&output[offset], length - offset,
+                       "Host pacing: N/A\n");
+    }
+    if (ret < 0 || ret >= length - offset) {
+        SDL_assert(false);
+        return;
+    }
+    offset += ret;
+
+    if (!advancedStats) {
+        if (stats.vrrTelemetryActive) {
+            const auto& interval = stats.vrrReadiness.interval;
+            const auto score = stats.vrrReadiness.intervalPolicy && interval.evaluatedUs ?
+                std::optional<double>(interval.qualityPercent()) : std::nullopt;
+            const auto text = PerformanceStats::formatVrr(
+                stats.vrrAppliedBufferUs, stats.vrrAppliedSmoothingUs, score,
+                stats.vrrOnTimeTargetPerMillion);
+            ret = snprintf(&output[offset], length - offset, "%s", text.c_str());
+            if (ret < 0 || ret >= length - offset) { SDL_assert(false); return; }
         }
-        else {
-            ret = snprintf(&output[offset], length - offset,
-                           "Incoming smoothness (host): N/A\n");
-        }
-        if (ret < 0 || ret >= length - offset) {
-            SDL_assert(false);
-            return;
-        }
-        offset += ret;
+        return;
     }
 
     if (stats.vrrTelemetryActive || stats.vrrEligibleFrames != 0 ||
             stats.vrrPacingDroppedFrames != 0 ||
             stats.vrrPresentFailedFrames != 0 ||
             stats.vrrPresentCancelledFrames != 0) {
-        if (!advancedStats) {
-            const auto& interval = stats.vrrReadiness.interval;
-            PerformanceStats::Snapshot vrr;
-            vrr.vrr = stats.vrrTelemetryActive;
-            vrr.adaptive = interval.inputPercentileEnabled;
-            vrr.atLimit = stats.vrrBufferAtLimit;
-            vrr.bufferUs = stats.vrrAppliedBufferUs;
-            vrr.smoothingUs = stats.vrrAppliedSmoothingUs;
-            vrr.targetPpm = stats.vrrOnTimeTargetPerMillion;
-            vrr.toleranceUs = interval.toleranceUs;
-            vrr.nowUs = LiGetMicroseconds();
-            vrr.input = interval.inputPercentile;
-            vrr.clientTimingValid = stats.vrrReadiness.intervalPolicy && interval.evaluatedUs;
-            vrr.clientTimingPercent = vrr.clientTimingValid ? interval.qualityPercent() : 0;
-            vrr.present = interval.present;
-            ret = snprintf(&output[offset], length - offset, "%s", PerformanceStats::formatVrr(vrr).c_str());
-            if (ret < 0 || ret >= length - offset) { SDL_assert(false); return; }
-            return;
-        }
         if (advancedStats && stats.vrrStateSequence && stats.vrrReadiness.intervalPolicy) {
             const auto& interval = stats.vrrReadiness.interval;
             const auto& update = interval.update;
@@ -1506,6 +1533,9 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 break;
             case Action::Grow:
                 reason = "Increasing - frames were not ready in time";
+                break;
+            case Action::ForecastGrow:
+                reason = "Increasing - preparing for recurring late frames";
                 break;
             case Action::Capped:
                 reason = "Limited - late frames need more buffer than allowed";
@@ -1556,7 +1586,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 break;
             }
             ret = snprintf(&output[offset], length - offset,
-                "\nVRR buffer budget: %.2f ms (limit %.2f ms; not added to measured times) | %s\n"
+                "\nAdaptive buffer budget: %.2f ms (limit %.2f ms; not added to measured times) | %s\n"
                 "Buffer status: %s\n",
                 stats.vrrAppliedBufferUs / 1000.0, stats.vrrBufferCapUs / 1000.0,
                 stats.vrrTelemetryActive ? "Active" : "Inactive", reason);
@@ -1593,7 +1623,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
         if (stats.vrrReadiness.samples == 0) {
             ret = snprintf(&output[offset],
                            length - offset,
-                           "VRR pacing: %s (starting...)\n",
+                           "Frame pacing: %s (starting...)\n",
                            stats.vrrTelemetryActive ? "Active" : "Inactive");
         }
         else {
@@ -1605,7 +1635,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
             if (readiness.intervalPolicy) {
                 const auto& interval = readiness.interval;
-                char score[32], average[32];
+                char score[32], clientScore[32], average[32];
                 char scoreWindow[32];
                 const auto historySeconds = interval.scoreWindowUs / 1000000;
                 if (historySeconds && historySeconds % 60 == 0)
@@ -1618,8 +1648,11 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                     snprintf(score, sizeof(score), "%.2f%%",
                         interval.qualityPercent());
                 else snprintf(score, sizeof(score), "collecting");
-                if (interval.averageValid)
-                    snprintf(average, sizeof(average), "%.3f ms", interval.averageErrorUs / 1000.0);
+                if (interval.clientEvaluatedUs)
+                    snprintf(clientScore, sizeof(clientScore), "%.2f%%", interval.clientQualityPercent());
+                else snprintf(clientScore, sizeof(clientScore), "collecting");
+                if (interval.clientAverageValid)
+                    snprintf(average, sizeof(average), "%.3f ms", interval.clientAverageErrorUs / 1000.0);
                 else snprintf(average, sizeof(average), "collecting");
                 // Display timing added after submission. The buffer cannot
                 // correct it, so it is reported apart from Smoothness.
@@ -1639,34 +1672,15 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
                 else if (fresh(present.lastPausedUs))
                     snprintf(presentTiming, sizeof(presentTiming), "paused below VRR range");
                 else snprintf(presentTiming, sizeof(presentTiming), "unavailable");
-                if (advancedStats) {
-                    ret = snprintf(&output[offset], length - offset,
-                        "Client timing (CPU submissions): %s (target %.2f%%)\n"
-                        "Scored time: %.1fs / %s history (gaps excluded)\n"
-                        "Timing error (1s avg): %s | Allowed: %.2f ms | Drops (30s): %llu\n"
-                        "Present timing issues (30s): %s\n",
-                        score,
-                        stats.vrrOnTimeTargetPerMillion / 10000.0,
-                        interval.evaluatedUs / 1000000.0, scoreWindow, average,
-                        interval.toleranceUs / 1000.0,
-                        static_cast<unsigned long long>(readiness.dropped),
-                        presentTiming);
-                }
-                else {
-                    ret = snprintf(&output[offset], length - offset,
-                        "VRR pacing: %s | Client timing (CPU submissions): %s / %.2f%% target%s\n"
-                        "Scored time: %.1fs / %s history (gaps excluded)\n"
-                        "Client interval error (1s): %s | Tolerance: %.2f ms | Dropped (30s): %llu\n"
-                        "Present timing issues (30s): %s\n",
-                        stats.vrrTelemetryActive ? "Active" : "Inactive",
-                        score,
-                        stats.vrrOnTimeTargetPerMillion / 10000.0,
-                        stats.vrrBufferAtLimit ? " (buffer limit)" : "",
-                        interval.evaluatedUs / 1000000.0, scoreWindow, average,
-                        interval.toleranceUs / 1000.0,
-                        static_cast<unsigned long long>(readiness.dropped),
-                        presentTiming);
-                }
+                ret = snprintf(&output[offset], length - offset,
+                    "Pacing score: %s / %.2f%% target\n"
+                    "Client timing (%s): %s | Scored time: %.1fs / %s history\n"
+                    "Timing error (1s avg): %s | Allowed: %.2f ms | Drops (30s): %llu\n"
+                    "Present timing issues (30s): %s\n",
+                    score, stats.vrrOnTimeTargetPerMillion / 10000.0,
+                    interval.refreshQuantized ? "refresh slots" : "CPU submissions", clientScore, interval.clientEvaluatedUs / 1000000.0, scoreWindow, average,
+                    interval.toleranceUs / 1000.0,
+                    static_cast<unsigned long long>(readiness.dropped), presentTiming);
                 if (ret < 0 || ret >= length - offset) { SDL_assert(false); return; }
                 offset += ret;
                 const auto cadenceText = [&fresh](const Vrr13::CadenceDetection::Stats& cadence,
@@ -1709,7 +1723,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             }
             else if (readiness.meanMissPolicy) {
                 ret = snprintf(&output[offset], length - offset,
-                    "VRR pacing: %s | Smoothness (30s): %.2f%%%s\n"
+                    "Frame pacing: %s | Smoothness (30s): %.2f%%%s\n"
                     "Average miss (30s): %.3f ms | Dropped (30s): %llu\n",
                     stats.vrrTelemetryActive ? "Active" : "Inactive",
                     Vrr13::ReadinessWindow::meanMissScore(readiness),
@@ -1720,7 +1734,7 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
             else {
                 ret = snprintf(&output[offset],
                            length - offset,
-                           "VRR pacing: %s | Client ready on time (30s): %.2f%% / %.2f%% target%s\n"
+                           "Frame pacing: %s | Client ready on time (30s): %.2f%% / %.2f%% target%s\n"
                            "Late >1 ms: %.2f%% | >2 ms: %.2f%% | Dropped (30s): %llu\n",
                            stats.vrrTelemetryActive ? "Active" : "Inactive",
                            readyOnTimePercent,
@@ -2861,36 +2875,42 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     SDL_assert(m_FrameInfoQueue.size() == m_FramesIn - m_FramesOut);
                     m_FramesOut++;
 
-                    // Only active VRR needs the rest of the decoder-facing
-                    // pacing metadata.
-                    const bool vrrActive = m_Pacer->isVrrActive();
                     int frameNumber = -1;
                     uint32_t rtpTimestamp = 0;
                     bool timestampValid = false;
                     uint64_t receiveUs = 0;
                     uint64_t reassembledUs = 0;
                     uint64_t decodeSubmitUs = 0;
+                    uint64_t captureStartHostUs = 0;
+                    if (m_PyroWaveActive && !m_FrameInfoQueue.isEmpty()) {
+                        // The synchronous PyroWave input path adds metadata
+                        // only when it inserts that input's output into the FIFO.
+                        captureStartHostUs = m_FrameInfoQueue.head().captureStartHostUs;
+                    }
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+                    else if (m_VideoDecoderCtx &&
+                             (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE)) {
+                        // Follow the decoded frame through reordering and
+                        // decoder drops. A missing association stays missing.
+                        captureStartHostUs = FrameCaptureTimestamp::take(frame);
+                    }
+#endif
 
-                    if (vrrActive) {
-                        // Capture timing while the matching DECODE_UNIT is
-                        // still available. RTP timestamp 0 is valid, so
-                        // validity is represented separately rather than
-                        // inferred from the raw value.
-                        if (!m_FrameInfoQueue.isEmpty()) {
-                            // Snapshot without moving the legacy dequeue point.
-                            const DECODE_UNIT& du = m_FrameInfoQueue.head();
-                            frameNumber = du.frameNumber;
-                            rtpTimestamp = du.rtpTimestamp;
-                            timestampValid = true;
-                            // First packet from the network and completed
-                            // reassembly, stamped by moonlight-common-c on
-                            // the same clock as decoderOutputUs.
-                            receiveUs = du.receiveTimeUs;
-                            reassembledUs = du.enqueueTimeUs;
-                        }
-                        if (!m_FrameSubmitTimeQueue.isEmpty()) {
-                            decodeSubmitUs = m_FrameSubmitTimeQueue.head();
-                        }
+                    // RTP timestamp 0 is valid. Track validity separately.
+                    if (!m_FrameInfoQueue.isEmpty()) {
+                        // Snapshot without moving the legacy dequeue point.
+                        const DECODE_UNIT& du = m_FrameInfoQueue.head();
+                        frameNumber = du.frameNumber;
+                        rtpTimestamp = du.rtpTimestamp;
+                        timestampValid = true;
+                        // First packet from the network and completed
+                        // reassembly, stamped by moonlight-common-c on
+                        // the same clock as decoderOutputUs.
+                        receiveUs = du.receiveTimeUs;
+                        reassembledUs = du.enqueueTimeUs;
+                    }
+                    if (!m_FrameSubmitTimeQueue.isEmpty()) {
+                        decodeSubmitUs = m_FrameSubmitTimeQueue.head();
                     }
 
                     // Attach HDR metadata to the frame if it's not already present. We will defer to
@@ -2974,9 +2994,11 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         // Data buffers in the DU are not valid here!
                         DECODE_UNIT du = m_FrameInfoQueue.dequeue();
 
-                        const uint64_t decodeTimeUs = LiGetMicroseconds() - du.enqueueTimeUs;
-                        m_ActiveWndVideoStats.totalDecodeTimeUs +=
-                            decodeTimeUs - (std::min)(decodeTimeUs, decodeHoldUs);
+                        const uint64_t decodeTimeUs = decoderOutputUs >= du.enqueueTimeUs ?
+                            decoderOutputUs - du.enqueueTimeUs : 0;
+                        const uint64_t pacingHoldUs = (std::min)(decodeTimeUs, decodeHoldUs);
+                        m_ActiveWndVideoStats.totalDecodeTimeUs += decodeTimeUs - pacingHoldUs;
+                        m_ActiveWndVideoStats.totalDecodeHoldTimeUs += pacingHoldUs;
                         if (!m_FrameSubmitTimeQueue.isEmpty() &&
                                 m_FrameSubmitTimeQueue.head() > du.enqueueTimeUs) {
                             const uint64_t queueUs = m_FrameSubmitTimeQueue.head() - du.enqueueTimeUs;
@@ -3024,7 +3046,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         av_frame_free(&frame);
                         LiRequestIdrFrameWithReason("corrupt picture after a loss (kept the last frame)");
                     }
-                    else if (vrrActive) {
+                    else {
                         PacedFrame pacedFrame(frame,
                                               frameNumber,
                                               rtpTimestamp,
@@ -3033,6 +3055,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         pacedFrame.setDeliveryTimeline(receiveUs,
                                                        reassembledUs,
                                                        decodeSubmitUs);
+                        pacedFrame.setCaptureStartHostUs(captureStartHostUs);
                         pacedFrame.setDecodeHoldUs(decodeHoldUs);
                         pacedFrame.setLostPackets(frameLostPackets);
 #ifdef HAVE_PYROWAVE
@@ -3047,9 +3070,6 @@ void FFmpegVideoDecoder::decoderThreadProc()
                         m_Pacer->submitFrame(std::move(pacedFrame));
                         if (gpuTrace) gpuTrace->record({"decoder_handoff", rtpTimestamp,
                             decoderOutputUs, handoffBeginUs, LiGetMicroseconds(), 0, frameNumber});
-                    }
-                    else {
-                        m_Pacer->submitFrame(frame);
                     }
                 }
                 else if (err == AVERROR(EAGAIN)) {
@@ -3313,6 +3333,8 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             visible ? PyroWavePacketLossWarning::Message : "");
     }
 
+    m_IncomingFrameTiming.observe(static_cast<uint32_t>(du->frameNumber), du->rtpTimestamp);
+
     // The stats text changes once per second; the timing graph scrolls at 10 Hz.
     const uint64_t graphNowUs = LiGetMicroseconds();
     if (m_Pacer && graphNowUs - m_LastTimingGraphUs >= 100000 &&
@@ -3349,14 +3371,6 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         m_ActiveWndVideoStats.measurementStartUs = LiGetMicroseconds();
     }
 
-    // Observe before decoding or pacing can shed a frame. The measurement owns
-    // its 30-interval window independently of the overlay's refresh interval.
-    const auto incoming = m_IncomingFrameTiming.observe(
-        static_cast<uint32_t>(du->frameNumber), du->rtpTimestamp);
-    m_ActiveWndVideoStats.incomingTimingSequence = incoming.sequence;
-    m_ActiveWndVideoStats.incomingTimingVarianceTicksSquared = incoming.varianceTicksSquared;
-    m_ActiveWndVideoStats.incomingTimingValid = incoming.valid;
-
     if (du->frameHostProcessingLatency != 0) {
         if (m_ActiveWndVideoStats.minHostProcessingLatency != 0) {
             m_ActiveWndVideoStats.minHostProcessingLatency = qMin(m_ActiveWndVideoStats.minHostProcessingLatency, du->frameHostProcessingLatency);
@@ -3369,6 +3383,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_ActiveWndVideoStats.maxHostProcessingLatency = qMax(m_ActiveWndVideoStats.maxHostProcessingLatency, du->frameHostProcessingLatency);
     m_ActiveWndVideoStats.totalHostProcessingLatency += du->frameHostProcessingLatency;
 
+    m_ActiveWndVideoStats.totalReassemblyTimeUs += du->enqueueTimeUs - du->receiveTimeUs;
     m_ActiveWndVideoStats.receivedFrames++;
     BitrateAdapter::noteFrameReceived();
     m_ActiveWndVideoStats.totalFrames++;
@@ -3444,8 +3459,6 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         m_Pkt->flags = 0;
     }
 
-    m_ActiveWndVideoStats.totalReassemblyTimeUs += (du->enqueueTimeUs - du->receiveTimeUs);
-
     if (gpuTrace) {
         gpuTrace->record({"packet_delivery", du->rtpTimestamp, 0, du->receiveTimeUs,
             du->enqueueTimeUs, 0, du->frameNumber, du->fullLength, m_Pkt->size,
@@ -3475,7 +3488,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         return DR_OK;
     }
 
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+    if (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE) {
+        FrameCaptureTimestamp::attach(m_Pkt, du->captureStartHostUs);
+    }
+#endif
     err = avcodec_send_packet(m_VideoDecoderCtx, m_Pkt);
+#ifdef AV_CODEC_FLAG_COPY_OPAQUE
+    av_buffer_unref(&m_Pkt->opaque_ref);
+#endif
     const auto sendEndUs = gpuTrace ? LiGetMicroseconds() : 0;
     if (gpuTrace) gpuTrace->recordThreadSpan({"packet_send", du->rtpTimestamp, 0,
         decodeSubmitUs, sendEndUs, 0, err}, sendCpu);

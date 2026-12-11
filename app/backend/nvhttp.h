@@ -6,6 +6,7 @@
 #include "nvaddress.h"
 #include "launchwarning.h"
 #include "streaming/video/pyrowave/pyrowavelinkpolicy.h"
+#include "streaming/video/pyrowave/pyrowavebandwidth.h"
 #include <atomic>
 #include <functional>
 
@@ -144,6 +145,8 @@ public:
     getXmlString(QString xml,
                  QString tagName);
 
+    static bool readPyroWaveTransport(const QString& serverInfo, pyrowave::bandwidth::transport_t& transport);
+
     static
     QByteArray
     getXmlStringFromHex(QString xml,
@@ -192,7 +195,7 @@ public:
              bool clientVrrRequested,
              const ApolloLaunchOptions& apollo,
              QString& rtspSessionUrl,
-             LaunchWarning::Code& launchWarning);
+             LaunchWarning::Warning& launchWarning);
 
     QVector<NvApp>
     getAppList();

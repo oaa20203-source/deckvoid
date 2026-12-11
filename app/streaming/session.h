@@ -6,6 +6,9 @@
 #include <QSemaphore>
 #include <QQuickWindow>
 
+#include <atomic>
+#include <memory>
+
 #include <Limelight.h>
 #include <opus_multistream.h>
 #include "settings/streamingpreferences.h"
@@ -15,6 +18,9 @@
 #include "video/overlaymanager.h"
 #include "video/clientpacingwarning.h"
 #include "diagnostics/diagnosticcapture.h"
+#if defined(Q_OS_DARWIN) && defined(HAVE_FFMPEG)
+#include "video/ffmpeg-renderers/macdisplaytiming.h"
+#endif
 #ifdef HAVE_KWIN_SCANOUT_GUARD
 #include "streaming/kwinscanoutguard.h"
 #endif
@@ -113,6 +119,9 @@ public:
     explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr);
     virtual ~Session();
 
+    Q_INVOKABLE bool recoverDockVrr(QQuickWindow* window);
+    Q_INVOKABLE void cancelDockVrrRecovery();
+    Q_INVOKABLE bool checkSteamPerformanceOverlay(QQuickWindow* window);
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
 
     // Per-launch display choice for Apollo hosts: -1 host decides, 0 physical,
@@ -156,6 +165,7 @@ signals:
     // A host message that is not a failure (Apollo status 410): no stream starts.
     void displayLaunchNotice(QString text);
 
+    void dockVrrChecked(const QString& result);
     void stageStarting(QString stage);
 
     void stageFailed(QString stage, int errorCode, QString failingPorts);
@@ -172,6 +182,7 @@ signals:
     void readyForDeletion();
 
     void launchWarningsChanged();
+    void steamPerformanceOverlayChecked(bool off);
 
 private:
     void exec();
@@ -179,12 +190,18 @@ private:
     bool startConnectionAsync();
 
     bool validateLaunch(SDL_Window* testWindow);
+    void applyAutoPyroWaveBitrate(int packetSize);
 
     void emitLaunchWarning(QString text);
 
-    bool populateDecoderProperties(SDL_Window* window);
+    bool populateDecoderProperties(SDL_Window* window, int frameRate, bool probeMacUltraLowLatency = false);
 
-    void snapshotPresentationSettings(SDL_Window* window);
+    void qualifyPresentation(SDL_Window* window, int refresh);
+    void snapshotPresentationSettings();
+
+#if defined(Q_OS_DARWIN) && defined(HAVE_FFMPEG)
+    void qualifyMacUltraLowLatencyVrr();
+#endif
 
     IAudioRenderer* createAudioRenderer(const POPUS_MULTISTREAM_CONFIGURATION opusConfig);
 
@@ -194,8 +211,8 @@ private:
 
     int getAudioRendererCapabilities(int audioConfiguration);
 
-    void getWindowDimensions(int& x, int& y,
-                             int& width, int& height);
+    int getWindowDimensions(int& x, int& y, int& width, int& height);
+    SDL_Window* createStreamWindow(int x, int y, int width, int height, Uint32 flags);
 
     void toggleFullscreen();
 
@@ -221,15 +238,15 @@ private:
     bool chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
                        StreamingPreferences::RendererSelection renderer,
                        SDL_Window* window, int videoFormat, int width, int height,
-                       int frameRate, bool enableVsync, bool enableFramePacing,
+                       int frameRate, bool enableVsync,
                        bool testOnly, IVideoDecoder*& chosenDecoder,
                        bool enableVrr = false, bool preferVrrRenderer = false,
                        int vrrDisplayRefreshHz = 0,
-                       bool* effectiveVrr = nullptr, bool smoothVrrFrameTiming = true,
+                       bool smoothVrrFrameTiming = true,
                        bool gamescopeMailbox = false, int vrrLatencyMode = 0,
                        bool gamescopeRepaint = false,
-                       VrrTimingOptions vrrTimingOptions = {},
-                       bool absorbVrrMicrostutter = false);
+                       VrrTimingOptions vrrTimingOptions = {}, bool ultraLowLatencyVrr = false,
+                       bool vrrDisplay = false);
 
     static
     void clStageStarting(int stage);
@@ -286,14 +303,18 @@ private:
 
     struct PresentationSettings {
         bool effectiveVsync = false;
-        bool enableFramePacing = false;
-        bool enableVrr = false;
+        bool requestLowLatency = false;
+        bool hostAdaptiveHint = false;
+        bool preferNativePresenter = false;
+        // VRR setting with V-Sync and refresh headroom: the display follows
+        // each submission. Otherwise V-Sync presents on fixed refreshes.
+        bool vrrDisplay = false;
+        bool ultraLowLatencyVrr = false;
         int vrrLatencyMode = 0;
         VrrTimingOptions vrrTimingOptions;
         bool gamescopeMailbox = false;
         bool gamescopeRepaint = false;
         bool smoothVrrFrameTiming = true;
-        bool absorbVrrMicrostutter = false;
         int refreshRate = 0;
         StreamingPreferences::WindowMode effectiveWindowMode = StreamingPreferences::WM_WINDOWED;
         StreamingPreferences::VideoDecoderSelection decoderSelection = StreamingPreferences::VDS_AUTO;
@@ -301,8 +322,13 @@ private:
     };
 
     StreamingPreferences* m_Preferences;
+    const StreamingPreferences::StreamVideoSettings m_RequestedVideo;
     ClientPacingWarning m_ClientPacingWarning;
+    std::shared_ptr<std::atomic_bool> m_DockVrrCancel;
     PresentationSettings m_PresentationSettings;
+#if defined(Q_OS_DARWIN) && defined(HAVE_FFMPEG)
+    MacDisplayTiming m_MacUltraLowLatencyTarget;
+#endif
     std::unique_ptr<DiagnosticCapture> m_DiagnosticCapture;
 #ifdef HAVE_KWIN_SCANOUT_GUARD
     std::unique_ptr<KWinScanoutGuard> m_ScanoutGuard;

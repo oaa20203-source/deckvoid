@@ -1,4 +1,5 @@
 QT += core quick network quickcontrols2 svg
+win32:greaterThan(QT_MAJOR_VERSION, 5): QT += gui-private
 CONFIG += c++17
 
 unix:!macx {
@@ -37,6 +38,10 @@ DEFINES += QT_DEPRECATED_WARNINGS
 # You can also select to disable deprecated APIs only up to a certain version of Qt.
 DEFINES += QT_DISABLE_DEPRECATED_BEFORE=0x060000    # disables all the APIs deprecated before Qt 6.0.0
 
+!isEmpty(MOONLIGHT_PACKAGE_SOURCE) {
+    DEFINES += MOONLIGHT_PACKAGE_SOURCE=\\\"$$MOONLIGHT_PACKAGE_SOURCE\\\"
+}
+
 BASE_VERSION = $$cat(version.txt)
 MOONLIGHT_VERSION = $$(CI_VERSION)
 isEmpty(MOONLIGHT_VERSION) {
@@ -72,6 +77,10 @@ macx:!disable-prebuilts {
 unix:if(!macx|disable-prebuilts) {
     CONFIG += link_pkgconfig
     PKGCONFIG += openssl sdl2 SDL2_ttf
+    linux:packagesExist(alsa) {
+        PKGCONFIG += alsa
+        DEFINES += HAVE_DUALSENSE_ALSA
+    }
 
     # We have our own optimized libopus.a for Steam Link
     if(!config_SL|disable-prebuilts) {
@@ -221,6 +230,7 @@ SOURCES += \
     streaming/audio/renderers/sdlaud.cpp \
     gui/computermodel.cpp \
     gui/appmodel.cpp \
+    gui/recentappsmodel.cpp \
     streaming/bandwidth.cpp \
     streaming/streamutils.cpp \
     backend/autoupdatechecker.cpp \
@@ -245,6 +255,7 @@ HEADERS += \
     streaming/video/videothreadpriority.h \
     streaming/video/timinggraph.h \
     streaming/input/dualsensehid.h \
+    streaming/input/dualsensebtaudio.h \
     streaming/input/steamcontroller/steamcontrollerprotocol.h \
     streaming/input/steamcontroller/steamcontrollerattributes.h \
     streaming/input/steamcontroller/steamcontrollercore.h \
@@ -287,6 +298,7 @@ HEADERS += \
     cli/startstream.h \
     settings/streamingpreferences.h \
     settings/vrrtimingoptions.h \
+    diagnostics/asynclogwriter.h \
     diagnostics/diagnosticcapture.h \
     diagnostics/gputrace.h \
     diagnostics/diagnosticzip.h \
@@ -307,6 +319,7 @@ HEADERS += \
     gui/computermodel.h \
     gui/onlinecomputerentries.h \
     gui/appmodel.h \
+    gui/recentappsmodel.h \
     streaming/video/decoder.h \
     streaming/vrrratepolicy.h \
     streaming/bandwidth.h \
@@ -355,6 +368,7 @@ ffmpeg {
         streaming/video/ffmpeg-renderers/pacer/vrr/vrrtypes.h \
         streaming/video/ffmpeg-renderers/pacer/vrr/inputbuffer.h \
         streaming/video/ffmpeg-renderers/pacer/vrr/inputgoalbuffer.h \
+        streaming/video/ffmpeg-renderers/pacer/vrr/intervalscore.h \
         streaming/video/ffmpeg-renderers/pacer/vrr/phasetrajectory.h \
         streaming/video/ffmpeg-renderers/pacer/vrr/presentationtiming.h \
         streaming/video/ffmpeg-renderers/pacer/vrr/prediction.h \
@@ -462,6 +476,9 @@ libplacebo {
         streaming/video/ffmpeg-renderers/plvkpresentation.h \
         streaming/video/ffmpeg-renderers/plvkswapchain.h
     linux {
+        # Granite builds against its own Vulkan headers in the PyroWave
+        # subproject. Use the package's libplacebo headers only here.
+        !isEmpty(MOONLIGHT_VULKAN_INCLUDE): INCLUDEPATH += $$MOONLIGHT_VULKAN_INCLUDE
         SOURCES += streaming/video/ffmpeg-renderers/vulkantiming.cpp
         HEADERS += streaming/video/ffmpeg-renderers/vulkantiming.h
     }
@@ -513,8 +530,7 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/dxva2.cpp \
         streaming/video/ffmpeg-renderers/d3d11va.cpp \
         streaming/video/ffmpeg-renderers/d3d11composition.cpp \
-        streaming/video/ffmpeg-renderers/d3d11pyrowave.cpp \
-        streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.cpp
+        streaming/video/ffmpeg-renderers/d3d11pyrowave.cpp
 
     HEADERS += \
         streaming/video/ffmpeg-renderers/dxva2.h \
@@ -526,9 +542,9 @@ win32:!winrt {
         streaming/video/ffmpeg-renderers/presentationclock.h \
         streaming/video/ffmpeg-renderers/dxgipresent.h \
         streaming/video/ffmpeg-renderers/dxgiwaitable.h \
+        streaming/video/ffmpeg-renderers/d3d11decodecompletion.h \
         streaming/video/ffmpeg-renderers/d3d11fencewait.h \
-        streaming/video/ffmpeg-renderers/d3d11presentpolicy.h \
-        streaming/video/ffmpeg-renderers/pacer/dxvsyncsource.h
+        streaming/video/ffmpeg-renderers/d3d11presentpolicy.h
 }
 macx {
     message(VideoToolbox renderer selected)
@@ -580,11 +596,9 @@ wayland {
     message(Wayland extensions enabled)
 
     DEFINES += HAS_WAYLAND
-    SOURCES += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.cpp
     SOURCES += streaming/video/ffmpeg-renderers/waylandfeedback/wayland.cpp \
                streaming/video/ffmpeg-renderers/protocols/presentation-time-protocol.c
     HEADERS += streaming/video/ffmpeg-renderers/waylandfeedback/wayland.h
-    HEADERS += streaming/video/ffmpeg-renderers/pacer/waylandvsyncsource.h
 }
 # Keeps KWin able to scan a fullscreen stream out directly. It loads
 # libwayland-client at runtime and reads KMS state with ioctls, so it is also
@@ -815,3 +829,8 @@ SOURCES += $$PWD/streaming/video/ffmpeg-renderers/pacer/vrr/profile.cpp
 
 # Compact presentation-only stats formatter.
 HEADERS += streaming/video/performancestats.h
+
+linux {
+    SOURCES += streaming/gr10recovery.cpp
+    HEADERS += streaming/gr10recovery.h
+}
