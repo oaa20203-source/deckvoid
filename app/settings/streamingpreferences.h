@@ -184,6 +184,7 @@ public:
     Q_PROPERTY(int pyroWavePaceMbps MEMBER pyroWavePaceMbps NOTIFY bitrateChanged)
     Q_PROPERTY(bool unlockBitrate MEMBER unlockBitrate NOTIFY unlockBitrateChanged)
     Q_PROPERTY(bool adaptiveBitrate MEMBER adaptiveBitrate NOTIFY adaptiveBitrateChanged)
+    Q_PROPERTY(int bitrateBoostPercent MEMBER bitrateBoostPercent NOTIFY adaptiveBitrateChanged)
     Q_PROPERTY(bool autoAdjustBitrate MEMBER autoAdjustBitrate NOTIFY autoAdjustBitrateChanged)
     Q_PROPERTY(bool enableVsync MEMBER enableVsync NOTIFY enableVsyncChanged)
     Q_PROPERTY(bool enableVrr MEMBER enableVrr NOTIFY enableVrrChanged)
@@ -282,6 +283,8 @@ public:
     bool unlockBitrate;
     // Lower and raise the bitrate with the link while streaming (BitrateAdapter)
     bool adaptiveBitrate;
+    // How far above the user's bitrate a busy scene may go, in percent (0: never)
+    int bitrateBoostPercent;
     bool autoAdjustBitrate;
     bool enableVsync;
     bool enableVrr;

@@ -40,7 +40,15 @@
 //   with each further cut (up to 20 min) and resets after 5 clean minutes at the
 //   user's bitrate.
 //
-// The user's bitrate is the ceiling: the stream starts there and never goes above it.
+// The user's bitrate is the ceiling: the stream starts there. Busy scenes can go
+// above it (in-place hosts only, where a change costs no keyframe):
+// - Demand is how much of the current bitrate the encoded frames actually use.
+//   A scene that keeps using 70% or more of it for 1.5 s, on a clean link, may
+//   step past the ceiling, +8% every 3 s, up to the boost ceiling (the user's
+//   bitrate plus the boost they chose; 0% turns it off).
+// - When the content gets lighter (under 45% used for 10 s) it steps back toward
+//   the ceiling, 10% every 3 s. That is not a cut: no knee, no hold.
+// - Loss and queueing above the ceiling cut as they do anywhere else.
 class BitratePolicy
 {
 public:
@@ -54,11 +62,15 @@ public:
         int queueDelayMs = 0;           // lowest frame delay above the baseline (0 when unknown)
         bool outage = false;            // no video packets at all for 250 ms or more
         uint32_t unrecoverableFrames = 0; // frames the network lost beyond repair, decoded or not
+        int usedKbps = 0;               // what the received frames carried, as a bitrate (0 when unknown)
     };
 
     struct State {
         int currentKbps = 0;
         int ceilingKbps = 0;            // the user's bitrate
+        int boostCeilingKbps = 0;       // how far a busy scene may go above it (= ceiling when off)
+        int demandTicks = 0;            // consecutive windows using most of the bitrate
+        int lightTicks = 0;             // consecutive windows using little of it
         int floorKbps = 0;
         int capKbps = 0;                // the knee: 90% of the bitrate that last failed
         int expectedFramesPerWindow = 0; // stream fps / 2; 0 when unknown
@@ -79,7 +91,7 @@ public:
         int cutReasonValue = 0;         // the value that crossed the line (events, ms or frames)
     };
 
-    static State initial(int ceilingKbps, int fps, int startKbps = 0);
+    static State initial(int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0);
     // Returns the bitrate for the next window (the current one when nothing changes)
     static int decide(State& s, const Window& w);
     static int roundKbps(double kbps);

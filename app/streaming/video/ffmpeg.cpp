@@ -3388,7 +3388,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
     m_ActiveWndVideoStats.totalReassemblyTimeUs += du->enqueueTimeUs - du->receiveTimeUs;
     m_ActiveWndVideoStats.receivedFrames++;
-    BitrateAdapter::noteFrameReceived();
+    BitrateAdapter::noteFrameReceived(uint32_t(std::max(0, du->fullLength)));
     m_ActiveWndVideoStats.totalFrames++;
 
     // Every frame decodes independently, so unopened frames can safely be

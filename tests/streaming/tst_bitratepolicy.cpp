@@ -200,6 +200,83 @@ private slots:
         QCOMPARE(clean(u, 50, 60, 22), 84000);
     }
 
+    // One clean, full window whose frames used this share of the current bitrate
+    static int content(BitratePolicy::State& s, double usedShare, int ticks)
+    {
+        for (int i = 0; i < ticks; i++) {
+            Window w = win(60);
+            w.usedKbps = int(s.currentKbps * usedShare);
+            step(s, w);
+        }
+        return s.currentKbps;
+    }
+
+    static BitratePolicy::State boostable(int boostKbps = 90000, bool inPlace = true)
+    {
+        auto s = BitratePolicy::initial(60000, 120, 0, boostKbps);
+        s.inPlaceChanges = inPlace;
+        return s;
+    }
+
+    void busyScenesGoAboveTheUsersBitrate()
+    {
+        auto s = boostable();
+        QCOMPARE(s.currentKbps, 60000);
+        // 80% of the bitrate used: busy. The first step comes after 3 s
+        QCOMPARE(content(s, 0.8, 5), 60000);
+        QCOMPARE(content(s, 0.8, 1), 65000);
+        QVERIFY(s.cutReason[0] == '\0');
+        // It keeps climbing to the boost ceiling, never past it
+        QCOMPARE(content(s, 0.8, 60), 90000);
+        QCOMPARE(content(s, 0.8, 20), 90000);
+    }
+
+    void lightContentStaysAtTheUsersBitrate()
+    {
+        auto s = boostable();
+        QCOMPARE(content(s, 0.3, 60), 60000);
+        // Neither busy nor light holds where it is
+        QCOMPARE(content(s, 0.6, 60), 60000);
+    }
+
+    void lighterContentHandsTheBoostBack()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        // 10 s of light content before the first step back, then 10% every 3 s
+        QCOMPARE(content(s, 0.3, 19), 90000);
+        QCOMPARE(content(s, 0.3, 1), 81000);
+        QCOMPARE(QString(s.cutReason), QString("lighter content (percent of the bitrate used)"));
+        QCOMPARE(content(s, 0.3, 30), 60000);
+        // Never below the user's bitrate that way
+        QCOMPARE(content(s, 0.3, 60), 60000);
+        // A still screen counts as light
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        for (int i = 0; i < 20; i++) step(s, win(2));
+        QCOMPARE(s.currentKbps, 81000);
+    }
+
+    void aCutWhileBoostedRestsAtTheKnee()
+    {
+        auto s = boostable();
+        content(s, 0.8, 60);
+        QCOMPARE(s.currentKbps, 90000);
+        QCOMPARE(repeatedLoss(s), 76500);
+        QCOMPARE(s.capKbps, 81000);
+        // Busy again: back up to the knee only, for 2 minutes
+        QCOMPARE(content(s, 0.8, 200), 81000);
+    }
+
+    void boostOffOrKeyframeHostsNeverGoAbove()
+    {
+        auto off = boostable(0);
+        QCOMPARE(content(off, 0.9, 100), 60000);
+        auto keyframe = boostable(90000, false);
+        QCOMPARE(content(keyframe, 0.9, 200), 60000);
+    }
+
     void eachCutNamesItsTrigger()
     {
         auto s = fresh();

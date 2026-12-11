@@ -2428,7 +2428,10 @@ bool Session::startConnectionAsync()
 
     // Adapt the bitrate to the link (PyroWave has its own rate control)
     if (!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE) && m_Preferences->adaptiveBitrate) {
-        BitrateAdapter::start(m_Computer, m_AbrCeilingKbps, m_StreamConfig.fps, m_StreamConfig.bitrate);
+        // Busy scenes may go above the user's bitrate by the chosen share, within the bitrate limit
+        const int maxKbps = m_Preferences->unlockBitrate ? 500000 : 150000;
+        const int boostKbps = std::min(maxKbps, int(int64_t(m_AbrCeilingKbps) * (100 + m_Preferences->bitrateBoostPercent) / 100));
+        BitrateAdapter::start(m_Computer, m_AbrCeilingKbps, m_StreamConfig.fps, m_StreamConfig.bitrate, boostKbps);
     }
     StreamGapLog::logClockAnchor();
     emit connectionStarted();

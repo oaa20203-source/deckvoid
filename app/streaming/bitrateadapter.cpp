@@ -13,6 +13,7 @@
 #include <iterator>
 
 std::atomic<uint32_t> BitrateAdapter::s_Received{0};
+std::atomic<uint64_t> BitrateAdapter::s_ReceivedBytes{0};
 std::atomic<uint32_t> BitrateAdapter::s_LossEvents{0};
 std::atomic<uint32_t> BitrateAdapter::s_LostFrames{0};
 std::atomic<uint32_t> BitrateAdapter::s_LongestLossEvent{0};
@@ -79,7 +80,7 @@ void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp,
 
 }
 
-void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int startKbps)
+void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
 {
     stop();
     if (qgetenv("DECKVOID_ADAPTIVE_BITRATE") == "0" || computer == nullptr || ceilingKbps <= kAbsoluteFloorKbps) {
@@ -87,13 +88,16 @@ void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int s
     }
     s_Stop = false;
     s_Received = 0;
+    s_ReceivedBytes = 0;
     s_LossEvents = 0;
     s_LostFrames = 0;
     s_LongestLossEvent = 0;
     s_LastKeyFrameUs = 0;
     s_WindowMinDelayUs = INT64_MAX;
     s_ResetTiming = true;
-    s_Thread = QThread::create([computer, ceilingKbps, fps, startKbps]() { run(computer, ceilingKbps, fps, startKbps); });
+    s_Thread = QThread::create([computer, ceilingKbps, fps, startKbps, boostCeilingKbps]() {
+        run(computer, ceilingKbps, fps, startKbps, boostCeilingKbps);
+    });
     s_Thread->setObjectName("BitrateAdapter");
     s_Thread->start(QThread::LowPriority);
 }
@@ -109,9 +113,9 @@ void BitrateAdapter::stop()
     s_Thread = nullptr;
 }
 
-void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps)
+void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
 {
-    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps);
+    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps);
 
     NvHTTP http(computer);
     int64_t windowMins[kDelayBaselineWindows];
@@ -144,8 +148,9 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, floor %d kbps, %d frames expected per %d ms)",
-                state.currentKbps, state.ceilingKbps, state.floorKbps, state.expectedFramesPerWindow, BitratePolicy::kTickMs);
+                "Adaptive bitrate: on (start %d kbps, ceiling %d kbps, busy scenes up to %d kbps, floor %d kbps, %d frames expected per %d ms)",
+                state.currentKbps, state.ceilingKbps, state.boostCeilingKbps, state.floorKbps,
+                state.expectedFramesPerWindow, BitratePolicy::kTickMs);
 
     while (!s_Stop) {
         for (int slept = 0; slept < BitratePolicy::kTickMs && !s_Stop; slept += 50) {
@@ -157,6 +162,8 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
         BitratePolicy::Window window;
         window.received = s_Received.exchange(0);
+        // bytes x 8 / 500 ms = kbit/s
+        window.usedKbps = int(std::min<uint64_t>(s_ReceivedBytes.exchange(0) * 8 / BitratePolicy::kTickMs, 10000000));
         window.lossEvents = s_LossEvents.exchange(0);
         window.lostFrames = s_LostFrames.exchange(0);
         window.longestLossEvent = s_LongestLossEvent.exchange(0);
@@ -226,17 +233,25 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             changeAppliedUs = LiGetMicroseconds();
             if (applied < next) {
                 // The host clamped it: never ramp past what it accepts
-                state.capKbps = std::min(state.capKbps, applied);
-                state.ceilingKbps = std::min(state.ceilingKbps, applied);
-                state.floorKbps = std::min(state.floorKbps, applied);
+                state.boostCeilingKbps = std::min(state.boostCeilingKbps, std::max(applied, previous));
+                if (applied < state.ceilingKbps) {
+                    state.capKbps = std::min(state.capKbps, applied);
+                    state.ceilingKbps = std::min(state.ceilingKbps, applied);
+                    state.floorKbps = std::min(state.floorKbps, applied);
+                }
             }
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: %d -> %d kbps%s (%u loss events, %u frames lost, longest %u, queue delay %d ms%s, "
-                        "host processing up to %.1f ms, %u frames, knee %d kbps, %s)",
+                        "host processing up to %.1f ms, %u frames using %d kbps, knee %d kbps, %s)",
                         previous, applied, applied != next ? " (host clamped the request)" : "",
                         window.lossEvents, window.lostFrames, window.longestLossEvent, window.queueDelayMs,
-                        window.outage ? ", outage" : "", windowMaxHostUs / 1000.0, window.received, state.capKbps,
+                        window.outage ? ", outage" : "", windowMaxHostUs / 1000.0, window.received, window.usedKbps, state.capKbps,
                         state.inPlaceChanges ? "in-place host" : "keyframe host");
+            if (applied > previous && applied > state.ceilingKbps) {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: busy scene, content used %d of %d kbps; boosted to %d kbps (up to %d)",
+                            window.usedKbps, previous, applied, state.boostCeilingKbps);
+            }
             if (next < previous && state.cutReason[0] != '\0') {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Adaptive bitrate: step down triggered by %s: %d",
@@ -246,8 +261,12 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         else if (status == 400) {
             // The bitrate does not fit the host's pacing ceiling. Going up: treat the
             // current bitrate as the ceiling and stop trying.
-            if (next > previous) {
-                state.capKbps = state.ceilingKbps = previous;
+            if (next > previous && next > state.ceilingKbps && previous >= state.ceilingKbps) {
+                // A busy-scene boost the host will not take: boost no further
+                state.boostCeilingKbps = previous;
+            }
+            else if (next > previous) {
+                state.capKbps = state.ceilingKbps = state.boostCeilingKbps = previous;
                 state.floorKbps = std::min(state.floorKbps, previous);
             }
             else {

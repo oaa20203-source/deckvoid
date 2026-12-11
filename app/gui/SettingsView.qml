@@ -143,6 +143,7 @@ Item {
                     resolution, frameRate,
                     { "type": "sld", "label": qsTr("Bitrate") },
                     tog(qsTr("Adaptive bitrate"), "adaptiveBitrate"),
+                    seg(qsTr("Boost for busy scenes"), "bitrateBoostPercent", [qsTr("Off"), "+25%", "+50%", "+100%"], [0, 25, 50, 100], true),
                     seg(qsTr("Video codec"), "videoCodecConfig", [qsTr("Auto"), "H.264", "HEVC", "AV1"],
                         [P.VCC_AUTO, P.VCC_FORCE_H264, P.VCC_FORCE_HEVC, P.VCC_FORCE_AV1], true) ] },
                 { "title": qsTr("Display"), "rows": [

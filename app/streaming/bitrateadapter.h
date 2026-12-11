@@ -22,7 +22,12 @@ class BitrateAdapter
 {
 public:
     // Called from the video decoder thread for every frame.
-    static void noteFrameReceived() { s_Received.fetch_add(1, std::memory_order_relaxed); }
+    // bytes: the frame's encoded size, for how much of the bitrate the content uses
+    static void noteFrameReceived(uint32_t bytes)
+    {
+        s_Received.fetch_add(1, std::memory_order_relaxed);
+        s_ReceivedBytes.fetch_add(bytes, std::memory_order_relaxed);
+    }
     // Called from the video decoder thread for every gap in the frame numbers (one
     // loss event, however many frames it spans)
     static void noteLossEvent(uint32_t lostFrames);
@@ -33,15 +38,17 @@ public:
     // hostProcessingUs: the host's capture-to-send time for this frame, 0 when unknown
     static void noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp, uint32_t hostProcessingUs);
 
-    // Start for a stream at the user's bitrate (the ceiling) and frame rate. Safe to call once per stream.
-    static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0);
+    // Start for a stream at the user's bitrate (the ceiling) and frame rate. Busy
+    // scenes may go up to boostCeilingKbps (0: never above the ceiling). Safe to call once per stream.
+    static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0);
     // Stop before the connection is torn down. Blocks until the worker exits.
     static void stop();
 
 private:
-    static void run(NvComputer* computer, int ceilingKbps, int fps, int startKbps);
+    static void run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps);
 
     static std::atomic<uint32_t> s_Received;
+    static std::atomic<uint64_t> s_ReceivedBytes;
     static std::atomic<uint32_t> s_LossEvents;
     static std::atomic<uint32_t> s_LostFrames;
     static std::atomic<uint32_t> s_LongestLossEvent;

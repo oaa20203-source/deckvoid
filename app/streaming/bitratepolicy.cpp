@@ -43,6 +43,15 @@ constexpr double kSlowKneeProbe = 1.03;
 constexpr int kSlowKneeProbeTicks = 600;    // 5 min
 constexpr int kSlowKneeProbeMaxTicks = 2400; // 20 min
 
+// Busy scenes (in-place hosts): content demand is the share of the current
+// bitrate the received frames used
+constexpr int kDemandUsedPct = 70;
+constexpr int kDemandTicks = 3;             // 1.5 s of busy content
+constexpr double kBoostStep = 1.08;
+constexpr int kLightUsedPct = 45;
+constexpr int kLightTicks = 20;             // 10 s of light content
+constexpr double kBoostReleaseStep = 0.9;
+
 // Never go below this share of the user's bitrate, or below 10 Mbps
 constexpr double kFloorShare = 0.35;
 constexpr int kAbsoluteFloorKbps = 8000; // the Deck profile floor (host CR 7)
@@ -53,10 +62,11 @@ int BitratePolicy::roundKbps(double kbps)
     return (int)(kbps / 500.0 + 0.5) * 500;
 }
 
-BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startKbps)
+BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
 {
     State s;
     s.ceilingKbps = ceilingKbps;
+    s.boostCeilingKbps = std::max(ceilingKbps, boostCeilingKbps);
     // A device profile can start below the ceiling (host CR 7); the ramp takes it up
     s.currentKbps = (startKbps > 0) ? std::min(startKbps, ceilingKbps) : ceilingKbps;
     s.capKbps = ceilingKbps;
@@ -86,6 +96,22 @@ int BitratePolicy::decide(State& s, const Window& in)
     }
     s.tick++;
     s.ticksSinceChange++;
+
+    // How busy the content is: windows with too few frames (a still screen) are light
+    const int usedPct = (w.usedKbps > 0 && s.currentKbps > 0) ? int((int64_t)w.usedKbps * 100 / s.currentKbps) :
+                        (w.received < kMinFramesPerWindow ? 0 : -1);
+    if (usedPct >= kDemandUsedPct) {
+        s.demandTicks++;
+        s.lightTicks = 0;
+    }
+    else if (usedPct >= 0 && usedPct < kLightUsedPct) {
+        s.lightTicks++;
+        s.demandTicks = 0;
+    }
+    else {
+        s.demandTicks = 0;
+        s.lightTicks = 0;
+    }
     if (s.ticksSinceCut >= 0) {
         s.ticksSinceCut++;
     }
@@ -185,6 +211,16 @@ int BitratePolicy::decide(State& s, const Window& in)
         return s.currentKbps;
     }
 
+    // Above the user's bitrate, lighter content hands the boost back
+    if (s.inPlaceChanges && s.currentKbps > s.ceilingKbps && s.lightTicks >= kLightTicks &&
+            s.ticksSinceChange >= kFastEveryTicks) {
+        const int next = std::max(s.ceilingKbps, roundKbps(s.currentKbps * kBoostReleaseStep));
+        s.cutReason = "lighter content (percent of the bitrate used)";
+        s.cutReasonValue = usedPct;
+        s.ticksSinceChange = 0;
+        return next;
+    }
+
     if (w.received < kMinFramesPerWindow) {
         // Too few frames to judge (a still screen): neither clean nor unclean
         return s.currentKbps;
@@ -202,18 +238,23 @@ int BitratePolicy::decide(State& s, const Window& in)
     }
 
     if (s.inPlaceChanges) {
+        // A busy scene may go past the user's bitrate, up to the boost ceiling
+        const bool boosting = s.demandTicks >= kDemandTicks && s.boostCeilingKbps > s.ceilingKbps &&
+                              s.currentKbps >= s.ceilingKbps;
+        const int limit = boosting ? s.boostCeilingKbps : s.ceilingKbps;
         if (s.cleanTicks < kFastCleanTicks || s.ticksSinceChange < kFastEveryTicks ||
-                s.currentKbps >= s.ceilingKbps) {
+                s.currentKbps >= limit) {
             return s.currentKbps;
         }
         // Shortly after a cut, the knee is a ceiling: the rate above it just failed
         const bool kneeResting = s.ticksSinceCut >= 0 && s.ticksSinceCut < kInPlaceKneeRestTicks &&
-                                 s.capKbps > 0 && s.capKbps < s.ceilingKbps;
+                                 s.capKbps > 0 && s.capKbps < limit;
         if (kneeResting && s.currentKbps >= s.capKbps) {
             return s.currentKbps;
         }
-        const double step = s.currentKbps < s.capKbps * kNearKneeShare ? kFastStep : kFastStepNearKnee;
-        int next = std::min(s.ceilingKbps, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * step)));
+        const double step = boosting ? kBoostStep :
+                            s.currentKbps < s.capKbps * kNearKneeShare ? kFastStep : kFastStepNearKnee;
+        int next = std::min(limit, std::max(s.currentKbps + 500, roundKbps(s.currentKbps * step)));
         if (kneeResting) {
             next = std::min(next, s.capKbps);
         }
