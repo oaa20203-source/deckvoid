@@ -228,10 +228,11 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals, &gamepadLatest)) {
             hostHasAbrStatus = true;
             // Mouse as running totals, unsequenced (agreed with the host);
-            // INK_RUNNING_TOTALS=0 keeps the old reliable mouse packets
-            const bool totalsOff = qgetenv("INK_RUNNING_TOTALS") == "0";
+            // Off unless INK_RUNNING_TOTALS=1 (since 2026-12-11: the mouse as
+            // it was with stock Vibepollo, standard reliable packets)
+            const bool totalsOff = qgetenv("INK_RUNNING_TOTALS") != "1";
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host input_running_totals: %s%s",
-                        runningTotals ? "yes" : "no", (runningTotals && totalsOff) ? " (off by INK_RUNNING_TOTALS=0)" : "");
+                        runningTotals ? "yes" : "no", (runningTotals && totalsOff) ? " (off unless INK_RUNNING_TOTALS=1)" : "");
             LiSetInputRunningTotals(runningTotals && !totalsOff);
             // Gamepad as latest state, unsequenced; INK_GAMEPAD_LATEST=0 keeps the old packets
             const bool gamepadOff = qgetenv("INK_GAMEPAD_LATEST") == "0";
