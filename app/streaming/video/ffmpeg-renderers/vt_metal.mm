@@ -1068,6 +1068,23 @@ public:
             av_frame_free(&oldFrame);
         }
         else {
+            // A/B test in one stream (INK_AB_DRAWABLES=1, fixed refresh only):
+            // switch the present queue between 3 and 2 drawables every 30 s so
+            // the 10 s "Capture to display" lines compare both in one stream
+            if (!m_VrrEnabled && m_MetalLayer.displaySyncEnabled && qgetenv("INK_AB_DRAWABLES") == "1") {
+                const uint64_t nowUs = LiGetMicroseconds();
+                if (m_AbSwitchUs == 0) {
+                    m_AbSwitchUs = nowUs;
+                }
+                else if (nowUs - m_AbSwitchUs >= 30000000) {
+                    m_AbSwitchUs = nowUs;
+                    m_FixedDrawableCount = m_FixedDrawableCount == 2 ? 3 : 2;
+                    m_MetalLayer.maximumDrawableCount = m_FixedDrawableCount;
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "A/B: Metal layer now %lu drawables",
+                                (unsigned long)m_FixedDrawableCount);
+                }
+            }
+
             // Render to the next drawable right now when CAMetalDisplayLink is not in use
             id<CAMetalDrawable> drawable = [m_MetalLayer nextDrawable];
             if (drawable == nullptr) {
@@ -1578,6 +1595,7 @@ private:
     CAMetalDisplayLink* m_MetalDisplayLink API_AVAILABLE(macos(14.0));
     // Drawables the layer keeps with fixed V-sync (3 is CAMetalLayer's default)
     NSUInteger m_FixedDrawableCount = 3;
+    uint64_t m_AbSwitchUs = 0;
     std::thread m_DisplayLinkThread;
     CFRunLoopRef m_DisplayLinkRunLoop;
     bool m_VrrEnabled;
