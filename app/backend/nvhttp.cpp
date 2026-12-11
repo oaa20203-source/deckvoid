@@ -718,8 +718,15 @@ NvHTTP::getAbrEncoderPressure(int timeoutMs)
             return -1;
         }
         const QJsonObject encoder = doc.object().value("encoder").toObject();
-        if (encoder.value("frames_at_qp_max").isDouble() && encoder.value("frames_at_qp_max").toDouble() > 0) {
-            return 1;
+        // "frames_at_qp_max": frames whose QP is within 10% of qp_max; with
+        // "frames" (frames in the window), a tenth of them is pressure, so one
+        // hard frame (a scene cut) does not count as a busy scene
+        if (encoder.value("frames_at_qp_max").isDouble()) {
+            const double atMax = encoder.value("frames_at_qp_max").toDouble();
+            const double frames = encoder.value("frames").toDouble();
+            if (frames > 0 ? atMax >= 0.1 * frames : atMax > 0) {
+                return 1;
+            }
         }
         if (encoder.value("avg_qp").isDouble() && encoder.value("qp_max").isDouble() &&
                 encoder.value("qp_max").toDouble() > 0) {

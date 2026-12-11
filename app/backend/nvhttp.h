@@ -236,8 +236,8 @@ public:
     // The "encoder" object of /api/abr/capabilities (agreed with the host
     // 2026-12-11): how hard the encoder works over the last window. Returns -1
     // when the host does not report it (unknown), 1 when the encoder is losing
-    // detail (frames at its max QP, or average QP in the top quarter of its
-    // range), 0 otherwise.
+    // detail (a tenth of the window's frames near its max QP, or average QP in
+    // the top quarter of its range), 0 otherwise.
     int getAbrEncoderPressure(int timeoutMs);
 
     QImage
