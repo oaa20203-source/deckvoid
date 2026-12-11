@@ -732,6 +732,19 @@ NvHTTP::getAbrStatus(int timeoutMs, int* encoderPressure, int* sendStalls)
             const double frames = encoder.value("frames").toDouble();
             *encoderPressure = (frames > 0 ? atMax >= 0.1 * frames : atMax > 0) ? 1 : 0;
         }
+        // Every 10 s, the raw encoder numbers, to check the pressure thresholds
+        {
+            static QElapsedTimer lastEncoderLog;
+            if (!encoder.isEmpty() && (!lastEncoderLog.isValid() || lastEncoderLog.elapsed() >= 10000)) {
+                lastEncoderLog.start();
+                qInfo() << "Host encoder: avg_qp" << encoder.value("avg_qp").toDouble()
+                        << "qp_max" << encoder.value("qp_max").toDouble()
+                        << "frames at qp max" << encoder.value("frames_at_qp_max").toDouble()
+                        << "of" << encoder.value("frames").toDouble()
+                        << "in" << encoder.value("window_ms").toDouble() << "ms; send stalls" << *sendStalls
+                        << "-> pressure by frames at max" << *encoderPressure;
+            }
+        }
         if (*encoderPressure != 1 && encoder.value("avg_qp").isDouble() && encoder.value("qp_max").isDouble() &&
                 encoder.value("qp_max").toDouble() > 0) {
             *encoderPressure = encoder.value("avg_qp").toDouble() >= 0.75 * encoder.value("qp_max").toDouble() ? 1 : 0;
