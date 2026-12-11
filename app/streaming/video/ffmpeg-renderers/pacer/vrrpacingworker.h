@@ -1,4 +1,6 @@
 #pragma once
+#include <mutex>
+#include <map>
 
 #include "../../decoder.h"
 #include "../ivrrframepresenter.h"
@@ -214,7 +216,11 @@ private:
                           uint64_t operationEndUs,
                           FrameTelemetry& telemetry);
     void deferFrame(PacedFrame&& frame, bool presented);
-    void noteDrop();
+    // !ink: tallied by the calling line, logged when the worker ends, so a
+    // stream says which rule dropped its frames
+    void noteDrop(int site = __builtin_LINE());
+    std::mutex m_DropSitesLock;
+    std::map<int, uint32_t> m_DropSites;
     void publishReceiveDeadline(const PacedFrame& frame,
                                 const VrrTimingDecision& decision);
     void recordFrameCompletion(const QueuedFrame& frame,

@@ -159,6 +159,16 @@ VrrPacingWorker::VrrPacingWorker(IVrrFramePresenter* presenter,
 VrrPacingWorker::~VrrPacingWorker()
 {
     {
+        std::lock_guard<std::mutex> lock(m_DropSitesLock);
+        if (!m_DropSites.empty()) {
+            std::string sites;
+            for (const auto& [line, count] : m_DropSites) {
+                sites += " line " + std::to_string(line) + ": " + std::to_string(count) + ";";
+            }
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Pacing drops by rule (vrrpacingworker.cpp):%s", sites.c_str());
+        }
+    }
+    {
         std::lock_guard<std::mutex> lock(gapWorkerMutex);
         if (gapWorker == this) gapWorker = nullptr;
     }
@@ -1560,8 +1570,12 @@ void VrrPacingWorker::deferFrame(PacedFrame&& frame, bool presented)
     m_DeferredFrame = std::move(frame);
 }
 
-void VrrPacingWorker::noteDrop()
+void VrrPacingWorker::noteDrop(int site)
 {
+    {
+        std::lock_guard<std::mutex> lock(m_DropSitesLock);
+        ++m_DropSites[site];
+    }
     if (m_Telemetry != nullptr) {
         m_Telemetry->recordVrrDrop();
     }
