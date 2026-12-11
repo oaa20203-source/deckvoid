@@ -29,6 +29,10 @@ private:
     // speaker ran dry, and the deepest queues seen.
     void logAudioStats(Uint32 pendingMs, Uint32 deviceMs);
     Uint32 m_StatWindowStartMs = 0;
+    Uint32 m_SummaryStartMs = 0;
+    Uint64 m_SumPendingMs = 0;
+    Uint64 m_SumDeviceMs = 0;
+    Uint32 m_SumSamples = 0;
     Uint32 m_StatQueued = 0;
     Uint32 m_StatDropped = 0;
     Uint32 m_StatUnderruns = 0;

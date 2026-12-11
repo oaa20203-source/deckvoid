@@ -272,8 +272,55 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     return true;
 }
 
+// The Mac output's fixed delay after SDL's queue: one device period plus the
+// device's own latency and safety offset, in ms (0 when unknown)
+static double macOutputHardwareMs()
+{
+#ifdef Q_OS_DARWIN
+    AudioObjectPropertyAddress defaultOut = { kAudioHardwarePropertyDefaultOutputDevice,
+                                              kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultOut, 0, nullptr, &size, &device) != noErr) {
+        return 0;
+    }
+    UInt32 period = 0, latency = 0, safety = 0;
+    Float64 rate = 0;
+    AudioObjectPropertyAddress a = { kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    size = sizeof(period); AudioObjectGetPropertyData(device, &a, 0, nullptr, &size, &period);
+    a.mSelector = kAudioDevicePropertyLatency; a.mScope = kAudioObjectPropertyScopeOutput;
+    size = sizeof(latency); AudioObjectGetPropertyData(device, &a, 0, nullptr, &size, &latency);
+    a.mSelector = kAudioDevicePropertySafetyOffset;
+    size = sizeof(safety); AudioObjectGetPropertyData(device, &a, 0, nullptr, &size, &safety);
+    a.mSelector = kAudioDevicePropertyNominalSampleRate; a.mScope = kAudioObjectPropertyScopeGlobal;
+    size = sizeof(rate); AudioObjectGetPropertyData(device, &a, 0, nullptr, &size, &rate);
+    return rate > 0 ? (period + latency + safety) * 1000.0 / rate : 0;
+#else
+    return 0;
+#endif
+}
+
 void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
 {
+    // 10 s summary: how long sound spends on the Mac, arrival to speaker
+    m_SumPendingMs += pendingMs;
+    m_SumDeviceMs += deviceMs;
+    m_SumSamples++;
+    if (m_SummaryStartMs == 0) {
+        m_SummaryStartMs = SDL_GetTicks();
+    }
+    else if (SDL_GetTicks() - m_SummaryStartMs >= 10000 && m_SumSamples != 0) {
+        const double waiting = (double)m_SumPendingMs / m_SumSamples;
+        const double queued = (double)m_SumDeviceMs / m_SumSamples;
+        const double hardware = macOutputHardwareMs();
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Audio on the Mac (10 s avg): waiting %.1f + speaker queue %.1f + device %.1f = %.1f ms from arrival to speaker",
+                    waiting, queued, hardware, waiting + queued + hardware);
+        m_SummaryStartMs = SDL_GetTicks();
+        m_SumPendingMs = m_SumDeviceMs = 0;
+        m_SumSamples = 0;
+    }
+
     m_StatMaxPendingMs = SDL_max(m_StatMaxPendingMs, pendingMs);
     m_StatMaxDeviceMs = SDL_max(m_StatMaxDeviceMs, deviceMs);
 
