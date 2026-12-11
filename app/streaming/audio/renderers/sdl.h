@@ -61,5 +61,7 @@ private:
     // it ran dry twice, and shrink by 5 ms after 5 calm seconds.
     Uint32 m_TargetDeviceMs = 20;
     Uint32 m_MinTargetDeviceMs = 20;
+    Uint32 m_CleanSeconds = 0;
+    bool m_FloorTrialFailed = false;
     Uint32 m_CalmSeconds = 0;
 };

@@ -359,6 +359,24 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         m_StreamSeconds++;
         m_StatUnderruns = 0;
     }
+    // !ink: try a 10 ms floor after 30 clean seconds at 15 ms with audio
+    // arriving evenly; any gap at 10 ms puts the floor back to 15 for good
+    if (m_MinTargetDeviceMs == 15 && !m_FloorTrialFailed &&
+            (!qEnvironmentVariableIsSet("INK_AUDIO_FLOOR_TRIAL") || qEnvironmentVariableIntValue("INK_AUDIO_FLOOR_TRIAL") != 0)) {
+        m_CleanSeconds = (m_StatUnderruns == 0 && m_StatMaxPendingMs <= 5) ? m_CleanSeconds + 1 : 0;
+        if (m_CleanSeconds >= 30) {
+            m_MinTargetDeviceMs = 10;
+            m_TargetDeviceMs = SDL_min(m_TargetDeviceMs, 10u);
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Audio: 30 s clean, trying a 10 ms speaker buffer floor");
+        }
+    }
+    else if (m_MinTargetDeviceMs == 10 && m_StatUnderruns != 0) {
+        m_MinTargetDeviceMs = 15;
+        m_TargetDeviceMs = SDL_max(m_TargetDeviceMs, 15u);
+        m_FloorTrialFailed = true;
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Audio: gap at the 10 ms floor, back to 15 ms for this stream");
+    }
+
     if (m_StatUnderruns >= 2) {
         m_TargetDeviceMs = SDL_min(60u, m_TargetDeviceMs + 10);
         m_CalmSeconds = 0;
