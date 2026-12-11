@@ -1,5 +1,6 @@
 #include <QString>
 
+#include <algorithm>
 #include <vector>
 
 // HACK: Include before vaapi.h to prevent conflicts with Xlib.h
@@ -15,19 +16,23 @@
 
 #include <SDL_syswm.h>
 
-#include <unistd.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 VAAPIRenderer::VAAPIRenderer(int decoderSelectionPass)
     : IFFmpegRenderer(RendererType::VAAPI),
       m_DecoderSelectionPass(decoderSelectionPass),
+      m_WindowSystem(SDL_SYSWM_UNKNOWN),
       m_HwContext(nullptr),
       m_BlacklistedForDirectRendering(false),
+      m_HasRfiLatencyBug(false),
       m_RequiresExplicitPixelFormat(false),
       m_OverlayMutex(nullptr)
 #ifdef HAVE_EGL
-    , m_EglExportType(EglExportType::Unknown),
-      m_EglImageFactory(this)
+    , m_EglExportType(EglExportType::Unknown)
 #endif
 {
 #ifdef HAVE_LIBVA_X11
@@ -160,6 +165,9 @@ VAAPIRenderer::openDisplay(SDL_Window* window)
                                  errno);
                     return nullptr;
                 }
+                // This FD is owned by us (not shared with SDL), so it must be
+                // closed when we're done with it or adopted into m_DrmFd.
+                mustCloseFd = true;
             }
 
             // If the KMSDRM FD is not a render node FD, open the render node for libva to use.
@@ -342,14 +350,13 @@ VAAPIRenderer::initialize(PDECODER_PARAMETERS params)
             break;
         }
 
-#if defined(APP_IMAGE) || defined(USE_FALLBACK_DRIVER_PATHS)
-        // AppImages will be running with our libva.so which means they don't know about
+        // AppImages may be running with our libva.so which means they don't know about
         // distro-specific driver paths. To avoid failing in this scenario, we'll hardcode
         // some such paths here for common distros. Non-AppImage packaging mechanisms won't
         // need this fallback because either:
         // a) They are using both distro libva.so and distro libva drivers (native packages)
         // b) They are using both runtime libva.so and runtime libva drivers (Flatpak/Snap)
-        if (qEnvironmentVariableIsEmpty("LIBVA_DRIVERS_PATH")) {
+        if (qEnvironmentVariableIsEmpty("LIBVA_DRIVERS_PATH") && qgetenv("VAAPI_USE_FALLBACK_PATHS") == "1") {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Trying fallback VAAPI driver paths");
 
@@ -371,7 +378,6 @@ VAAPIRenderer::initialize(PDECODER_PARAMETERS params)
            setPathVar = true;
         }
         else
-#endif
         {
             if (setPathVar) {
                 // Unset LIBVA_DRIVERS_PATH if we set it ourselves
@@ -646,6 +652,12 @@ int VAAPIRenderer::getDecoderColorspace()
     // Gallium drivers don't support Rec 709 yet - https://gitlab.freedesktop.org/mesa/mesa/issues/1915
     // Intel-vaapi-driver defaults to Rec 601 - https://github.com/intel/intel-vaapi-driver/blob/021bcb79d1bd873bbd9fbca55f40320344bab866/src/i965_output_dri.c#L186
     return COLORSPACE_REC_601;
+}
+
+int VAAPIRenderer::getDecoderColorRange()
+{
+    // vaPutSurface() assumes limited range
+    return COLOR_RANGE_LIMITED;
 }
 
 int VAAPIRenderer::getDecoderCapabilities()
@@ -1055,7 +1067,7 @@ VAAPIRenderer::canExportEGL() {
     VADRMPRIMESurfaceDescriptor descriptor;
 
     return (qgetenv("VAAPI_EGL_SEPARATE_LAYERS") != "1" && canExportSurfaceHandle(VA_EXPORT_SURFACE_COMPOSED_LAYERS, &descriptor)) ||
-           canExportSurfaceHandle(VA_EXPORT_SURFACE_SEPARATE_LAYERS, &descriptor);
+           (!(m_VideoFormat & VIDEO_FORMAT_MASK_YUV444) && canExportSurfaceHandle(VA_EXPORT_SURFACE_SEPARATE_LAYERS, &descriptor));
 }
 
 AVPixelFormat VAAPIRenderer::getEGLImagePixelFormat() {
@@ -1080,16 +1092,17 @@ AVPixelFormat VAAPIRenderer::getEGLImagePixelFormat() {
 }
 
 bool
-VAAPIRenderer::initializeEGL(EGLDisplay dpy,
+VAAPIRenderer::initializeEGL(IFFmpegRenderer* eglRenderer,
+                             EGLDisplay dpy,
                              const EGLExtensions &ext) {
     VADRMPRIMESurfaceDescriptor descriptor;
 
-    if (!m_EglImageFactory.initializeEGL(dpy, ext)) {
+    if (!m_EglImageFactory.initializeEGL(eglRenderer, dpy, ext)) {
         return false;
     }
 
     // Prefer exporting composed images absent a user override or lack of support for exporting or importing
-    if (qgetenv("VAAPI_EGL_SEPARATE_LAYERS") == "1") {
+    if (!(m_VideoFormat & VIDEO_FORMAT_MASK_YUV444) && qgetenv("VAAPI_EGL_SEPARATE_LAYERS") == "1") {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Exporting separate layers due to environment variable override");
         m_EglExportType = EglExportType::Separate;
@@ -1121,6 +1134,12 @@ VAAPIRenderer::initializeEGL(EGLDisplay dpy,
 
     // Let's probe for EGL import support on separate layers too, but only warn if it's not supported
     if (m_EglExportType == EglExportType::Separate) {
+        if (m_VideoFormat & VIDEO_FORMAT_MASK_YUV444) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Separate layer export is not supported for YUV444 streams");
+            return false;
+        }
+
         if (!canExportSurfaceHandle(VA_EXPORT_SURFACE_SEPARATE_LAYERS, &descriptor)) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "Exporting separate layers is not supported by the VAAPI driver");

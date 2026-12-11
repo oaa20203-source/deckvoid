@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QObject>
-#include <QRect>
+#include <QSize>
 #include <QQmlEngine>
 #include <QVariantList>
 #include <QVariantMap>

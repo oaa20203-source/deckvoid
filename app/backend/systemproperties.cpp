@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QLibraryInfo>
+#include <QSysInfo>
+#include <QThread>
 
 #ifdef Q_OS_LINUX
 #include "streaming/gr10recovery.h"

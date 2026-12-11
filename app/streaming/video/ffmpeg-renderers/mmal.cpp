@@ -13,7 +13,9 @@
 #include <SDL_syswm.h>
 
 #include <QDir>
-#include <QTextStream>
+#include <QFile>
+
+#include <string.h>
 
 MmalRenderer::MmalRenderer()
     : IFFmpegRenderer(RendererType::MMAL),
@@ -240,6 +242,12 @@ int MmalRenderer::getDecoderColorspace()
     // MMAL seems to always use Rec. 709 colorspace for rendering
     // even when we try to set something else in the input format.
     return COLORSPACE_REC_709;
+}
+
+int MmalRenderer::getDecoderColorRange()
+{
+    // MMAL_COLOR_SPACE_ITUR_BT709 assumes limited range content
+    return COLOR_RANGE_LIMITED;
 }
 
 void MmalRenderer::InputPortCallback(MMAL_PORT_T*, MMAL_BUFFER_HEADER_T* buffer)

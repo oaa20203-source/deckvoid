@@ -164,6 +164,17 @@ public:
     void setHttpsPort(uint16_t port);
     void setTrueUid(bool useTrueUid);
 
+    bool useTrueUid();
+
+    // Sends a request whose path and query the caller built in full (the
+    // pairing state machine in moonlight-common-c); POST if postBody is set.
+    QByteArray
+    openConnectionToByteArray(QUrl url,
+                              const QByteArray* postBody,
+                              QString contentType,
+                              int timeoutMs,
+                              NvLogLevel logLevel = NvLogLevel::NVLL_VERBOSE);
+
     NvAddress address();
 
     QSslCertificate serverCert();
@@ -247,7 +258,8 @@ private:
                    QNetworkAccessManager::Operation operation = QNetworkAccessManager::GetOperation,
                    QSslCertificate pairedServerCert = QSslCertificate(),
                    const QByteArray& body = QByteArray(),
-                   const QString& contentType = QString());
+                   const QString& contentType = QString(),
+                   bool queryIsComplete = false);
 
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;

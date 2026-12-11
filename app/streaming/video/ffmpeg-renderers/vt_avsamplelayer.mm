@@ -9,6 +9,8 @@
 #include <Limelight.h>
 #include <streaming/session.h>
 
+#include <QtGlobal>
+
 #include <mach/mach_time.h>
 #import <Cocoa/Cocoa.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -458,6 +460,11 @@ public:
     {
         // macOS seems to handle Rec 601 best
         return COLORSPACE_REC_601;
+    }
+
+    int getDecoderColorRange() override
+    {
+        return COLOR_RANGE_LIMITED;
     }
 
     int getDecoderCapabilities() override

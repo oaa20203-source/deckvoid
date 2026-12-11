@@ -36,6 +36,8 @@
 #endif
 
 #ifdef Q_OS_DARWIN
+#include <memory>
+
 class MetalVulkanTextureFactory {
 public:
     MetalVulkanTextureFactory(pl_vulkan vulkan);
@@ -149,6 +151,9 @@ private:
     void recoverFromScheduledPresentationFailure(const char* reason);
     bool submitPendingSwapchainFrame();
     bool submitSwapchainFrame(uint64_t* submissionUs = nullptr);
+    // Colorspace hints take the swapchain lock that start_frame holds until
+    // submit_frame, so one made while an image is acquired waits for its submit.
+    void requestColorspaceHint(const pl_color_space& colorspace);
     void finishVrrRenderTiming();
     bool cancelVrrFrame();
     bool waitForVrrGpuReady(VrrPresentFeedback& feedback);
@@ -206,6 +211,8 @@ private:
     pl_renderer m_Renderer = nullptr;
     pl_tex m_Textures[PL_MAX_PLANES] = {};
     pl_color_space m_LastColorspace = {};
+    pl_color_space m_PendingColorspaceHint = {};
+    bool m_HasPendingColorspaceHint = false;
     // pl_swapchain_submit_frame() takes libplacebo's pending graphics command
     // outside the lock that guards command recording. Work recorded on other
     // threads (overlay uploads, offscreen preparation, PyroWave surface holds)

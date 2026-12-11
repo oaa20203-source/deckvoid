@@ -4,10 +4,9 @@
 #include "nvaddress.h"
 #include "apollo/apollohostinfo.h"
 
-#include <QThread>
 #include <QReadWriteLock>
 #include <QSettings>
-#include <QRunnable>
+#include <QVector>
 
 class CopySafeReadWriteLock : public QReadWriteLock
 {

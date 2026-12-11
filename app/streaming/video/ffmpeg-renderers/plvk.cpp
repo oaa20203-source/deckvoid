@@ -361,6 +361,8 @@ PlVkRenderer::~PlVkRenderer()
         m_MetalTextureFactory.reset();
 #endif
         m_OverlayCompletion.reset();
+        // The FFmpeg hwcontext uses the device, so it goes first (official 8ebffa5b)
+        av_buffer_unref(&m_HwDeviceCtx);
         pl_vulkan_destroy(&m_Vulkan);
 
         // This surface was created by SDL, so there's no libplacebo API to destroy it
@@ -368,7 +370,6 @@ PlVkRenderer::~PlVkRenderer()
             fn_vkDestroySurfaceKHR(m_PlVkInstance->instance, m_VkSurface, nullptr);
         }
 
-        av_buffer_unref(&m_HwDeviceCtx);
         pl_vk_inst_destroy(&m_PlVkInstance);
     }
 
@@ -993,7 +994,9 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
 #endif
 
         // Populate the device queues for decoding this video format
-        populateQueues(params->videoFormat);
+        if (!populateQueues(params->videoFormat)) {
+            return false;
+        }
 
         int err = av_hwdevice_ctx_init(m_HwDeviceCtx);
         if (err < 0) {
@@ -1397,13 +1400,14 @@ bool PlVkRenderer::populateQueues(int videoFormat)
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)
     Q_UNUSED(videoFormat);
 
-    for (uint32_t i = 0; i < queueFamilyCount; i++) {
+    uint32_t maxQf = SDL_min(queueFamilyCount, (uint32_t)SDL_arraysize(vkDeviceContext->qf));
+    for (uint32_t i = 0; i < maxQf; i++) {
         vkDeviceContext->qf[i].idx = i;
         vkDeviceContext->qf[i].num = queueFamilies[i].queueFamilyProperties.queueCount;
         vkDeviceContext->qf[i].flags = (VkQueueFlagBits)queueFamilies[i].queueFamilyProperties.queueFlags;
         vkDeviceContext->qf[i].video_caps = (VkVideoCodecOperationFlagBitsKHR)queueFamilyVideoProps[i].videoCodecOperations;
     }
-    vkDeviceContext->nb_qf = queueFamilyCount;
+    vkDeviceContext->nb_qf = maxQf;
 #else
     vkDeviceContext->queue_family_index = m_Vulkan->queue_graphics.index;
     vkDeviceContext->nb_graphics_queues = m_Vulkan->queue_graphics.count;
@@ -1413,6 +1417,7 @@ bool PlVkRenderer::populateQueues(int videoFormat)
     vkDeviceContext->nb_comp_queues = m_Vulkan->queue_compute.count;
 
     // Select a video decode queue that is capable of decoding our chosen format
+    vkDeviceContext->queue_family_decode_index = -1;
     for (uint32_t i = 0; i < queueFamilyCount; i++) {
         if (queueFamilies[i].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
             if (videoFormat & VIDEO_FORMAT_MASK_H264) {
@@ -1562,7 +1567,25 @@ bool PlVkRenderer::submitSwapchainFrame(uint64_t* submissionUs)
 {
     std::lock_guard<std::mutex> lock(m_CommandLock);
     if (submissionUs) *submissionUs = LiGetMicroseconds();
-    return pl_swapchain_submit_frame(m_Swapchain);
+    const bool submitted = pl_swapchain_submit_frame(m_Swapchain);
+    if (m_HasPendingColorspaceHint) {
+        // Now that no image is acquired, the hint cannot wait on our own lock
+        m_HasPendingColorspaceHint = false;
+        pl_swapchain_colorspace_hint(m_Swapchain, &m_PendingColorspaceHint);
+    }
+    return submitted;
+}
+
+void PlVkRenderer::requestColorspaceHint(const pl_color_space& colorspace)
+{
+    if (m_HasPendingSwapchainFrame) {
+        m_PendingColorspaceHint = colorspace;
+        m_HasPendingColorspaceHint = true;
+    }
+    else {
+        m_HasPendingColorspaceHint = false;
+        pl_swapchain_colorspace_hint(m_Swapchain, &colorspace);
+    }
 }
 
 bool PlVkRenderer::submitPendingSwapchainFrame()
@@ -1686,6 +1709,13 @@ bool PlVkRenderer::acquirePendingSwapchainFrame(
 #ifndef PLVK_USE_EARLY_RENDER_TO_WAIT
     (void) earlyRenderFailureMessage;
 #endif
+
+    // If a swapchain (re)creation failed, m_Swapchain is NULL. A device reset
+    // has been requested, so let the main thread recreate the renderer.
+    if (m_Swapchain == nullptr) {
+        queueRenderDeviceReset();
+        return false;
+    }
 
 #ifndef Q_OS_WIN32
     // With libplacebo's Vulkan backend, swap_buffers() waits for queued
@@ -2377,7 +2407,7 @@ VrrPrepareResult PlVkRenderer::activatePreparedFrame(
     // The preparation thread never touches the swapchain or its lock pair.
     if (!pl_color_space_equal(&image->sourceColor, &m_LastColorspace)) {
         m_LastColorspace = image->sourceColor;
-        pl_swapchain_colorspace_hint(m_Swapchain, &m_LastColorspace);
+        requestColorspaceHint(m_LastColorspace);
     }
     const bool windowChanged = m_VrrWindowChangePending.exchange(false);
     if (windowChanged && m_VulkanTiming) m_VulkanTiming->reset();
@@ -3029,7 +3059,16 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
     if (m_GpuTrace && m_VrrPreparingFrame) m_GpuTrace->record({"surface_import",
         m_GpuTracePts, m_GpuTraceOutputUs, mapStartUs, LiGetMicroseconds(), 0, mapped});
     if (!mapped) {
-        // This function logs internally
+        // mapAvFrameToPlacebo() logs internally. Submit the acquired image so
+        // start_frame/submit_frame stay paired (official bbfcf53f).
+        if (m_HasPendingSwapchainFrame && !m_VrrPreparingFrame) {
+            m_HasPendingSwapchainFrame = false;
+            if (!submitSwapchainFrame()) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "pl_swapchain_submit_frame() failed");
+                queueRenderDeviceReset();
+            }
+        }
         return;
     }
 
@@ -3043,12 +3082,14 @@ void PlVkRenderer::renderFrameWithCaptureTiming(AVFrame *frame, const CapturePre
         // should use and what the Metal layer actually displays. Use sRGB for the
         // swapchain when the incoming frames are BT.709 as a workaround.
         if (pl_color_space_equal(&mappedFrame.color, &pl_color_space_bt709)) {
-            pl_swapchain_colorspace_hint(m_Swapchain, &pl_color_space_srgb);
+            requestColorspaceHint(pl_color_space_srgb);
         }
         else
 #endif
         {
-            pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
+            // Official c096ffef: hinting between start_frame and submit_frame
+            // deadlocked; with an image acquired it now applies after submit.
+            requestColorspaceHint(mappedFrame.color);
         }
     }
 

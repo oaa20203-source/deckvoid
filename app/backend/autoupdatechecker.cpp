@@ -10,6 +10,12 @@
 #include <QLibrary>
 #include <QCoreApplication>
 #endif
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSysInfo>
+#include <QTextStream>
+
+#include <utility>
 
 AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
     QObject(parent)

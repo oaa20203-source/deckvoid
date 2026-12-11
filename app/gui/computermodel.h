@@ -1,3 +1,5 @@
+#pragma once
+
 #include "backend/computermanager.h"
 #include "streaming/session.h"
 
@@ -5,6 +7,7 @@
 #include <QDateTime>
 #include <QHash>
 #include <QTimer>
+#include <QVector>
 
 class ComputerModel : public QAbstractListModel
 {

@@ -2,6 +2,7 @@
 
 #include "backend/apollo/apolloclipboardsync.h"
 #include "backend/apollo/apolloquickmenu.h"
+#include <QMap>
 
 #include <QSemaphore>
 #include <QQuickWindow>
@@ -256,9 +257,6 @@ private:
 
     static
     void clConnectionTerminated(int errorCode);
-
-    static
-    void clLogMessage(const char* format, ...);
 
     static
     void clRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor);

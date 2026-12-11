@@ -76,6 +76,38 @@ void NvHTTP::setHttpsPort(uint16_t port)
     m_BaseUrlHttps.setPort(port);
 }
 
+bool NvHTTP::useTrueUid()
+{
+    return m_UseTrueUid;
+}
+
+QByteArray
+NvHTTP::openConnectionToByteArray(QUrl url,
+                                  const QByteArray* postBody,
+                                  QString contentType,
+                                  int timeoutMs,
+                                  NvLogLevel logLevel)
+{
+    QUrl baseUrl(url);
+    baseUrl.setPath(QString());
+    baseUrl.setQuery(QString());
+    QString command = url.path();
+    if (command.startsWith('/')) {
+        command.remove(0, 1);
+    }
+
+    QNetworkReply* reply = openConnection(baseUrl, command, url.query(QUrl::FullyEncoded), timeoutMs, logLevel,
+                                          {}, false,
+                                          postBody != nullptr ? QNetworkAccessManager::PostOperation
+                                                              : QNetworkAccessManager::GetOperation,
+                                          QSslCertificate(),
+                                          postBody != nullptr ? *postBody : QByteArray(),
+                                          contentType, true);
+    QByteArray ret = reply->readAll();
+    delete reply;
+    return ret;
+}
+
 void NvHTTP::setTrueUid(bool useTrueUid)
 {
     m_UseTrueUid = useTrueUid;
@@ -731,7 +763,8 @@ NvHTTP::openConnection(QUrl baseUrl,
                        QNetworkAccessManager::Operation operation,
                        QSslCertificate pairedServerCert,
                        const QByteArray& body,
-                       const QString& contentType)
+                       const QString& contentType,
+                       bool queryIsComplete)
 {
     // Port must be set
     Q_ASSERT(baseUrl.port(0) != 0);
@@ -741,7 +774,9 @@ NvHTTP::openConnection(QUrl baseUrl,
     url.setPath("/" + command);
 
     // Use a placeholder UID for GFE allow them to quit games for each other.
-    if (powerAction) {
+    if (queryIsComplete) {
+        url.setQuery(arguments);
+    } else if (powerAction) {
         if (baseUrl.scheme() != "https" || pairedServerCert.isNull())
             throw std::runtime_error("Sleep requires pinned paired HTTPS.");
         url.setQuery(arguments);
