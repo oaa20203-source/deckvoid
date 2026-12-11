@@ -290,10 +290,10 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
 
 #ifdef Q_OS_DARWIN
-        // The Mac's radio, when it changes (and at the start), to line up
-        // drops and clumps with the link
+        // The Mac's radio every 10 s (and at once when it changes), to line
+        // up drops and clumps with the link
         if (wifi && state.tick % kWifiRateTicks == 0) {
-            const char* link = macWifiLinkChange(state.tick == 0);
+            const char* link = macWifiLinkChange(state.tick % (2 * kWifiRateTicks) == 0);
             if (link[0] != '\0') {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Mac Wi-Fi: %s", link);
             }

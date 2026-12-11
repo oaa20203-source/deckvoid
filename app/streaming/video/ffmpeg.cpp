@@ -3556,6 +3556,29 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             m_CompositionToPickupFrames = 0;
             m_NetworkSamplesUs.clear();
             m_ReceiveSpanSamplesUs.clear();
+
+            // !ink: the Mac's own frame path for the same 10 s, per stage
+            {
+                const VIDEO_STATS& g = m_GlobalVideoStats;
+                const VIDEO_STATS& p = m_Last10sGlobalStats;
+                const uint32_t rx = g.receivedFrames - p.receivedFrames;
+                const uint32_t dec = g.decodedFrames - p.decodedFrames;
+                const uint32_t ren = g.renderedFrames - p.renderedFrames;
+                auto per = [](uint64_t a, uint64_t b, uint32_t n) { return n ? (a - b) / 1000.0 / n : 0.0; };
+                if (rx != 0) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Mac frame path (10 s avg): reassembly %.2f, decode %.2f (queued %.2f), queue %.2f, render submit %.2f ms; "
+                                "frames received %u, decoded %u, rendered %u, lost by network %u, dropped by pacing %u",
+                                per(g.totalReassemblyTimeUs, p.totalReassemblyTimeUs, rx),
+                                per(g.totalDecodeTimeUs, p.totalDecodeTimeUs, dec),
+                                per(g.totalDecodeQueueTimeUs, p.totalDecodeQueueTimeUs, dec),
+                                per(g.totalQueuePacingTimeUs, p.totalQueuePacingTimeUs, ren),
+                                per(g.totalRenderingTimeUs, p.totalRenderingTimeUs, ren),
+                                rx, dec, ren, g.networkDroppedFrames - p.networkDroppedFrames,
+                                g.pacerDroppedFrames - p.pacerDroppedFrames);
+                }
+                m_Last10sGlobalStats = g;
+            }
         }
 
         // Update overlay stats if it's enabled

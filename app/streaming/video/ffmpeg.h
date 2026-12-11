@@ -157,6 +157,7 @@ private:
     std::vector<uint64_t> m_CaptureMedianHistoryUs;
     uint64_t m_CaptureWorstP95Us = 0;
     std::vector<uint64_t> m_NetworkSamplesUs;
+    VIDEO_STATS m_Last10sGlobalStats = {};
     std::vector<uint64_t> m_ReceiveSpanSamplesUs;
     std::vector<uint64_t> m_AbMedianUs[2];
     std::vector<uint64_t> m_AbP95Us[2];
