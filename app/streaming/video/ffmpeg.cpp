@@ -3289,7 +3289,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         }
     }
     // Delay is measured when the whole frame was in: the last packet, not the first
-    BitrateAdapter::noteFrameTiming(du->enqueueTimeUs, du->rtpTimestamp);
+    BitrateAdapter::noteFrameTiming(du->enqueueTimeUs, du->rtpTimestamp, uint32_t(du->frameHostProcessingLatency) * 100);
     if (du->frameType == FRAME_TYPE_IDR) {
         BitrateAdapter::noteKeyFrame(LiGetMicroseconds());
     }

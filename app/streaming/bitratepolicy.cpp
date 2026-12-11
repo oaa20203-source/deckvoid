@@ -70,6 +70,9 @@ BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startK
 int BitratePolicy::decide(State& s, const Window& in)
 {
     Window w = in;
+    s.cutReason = "";
+    s.cutReasonValue = 0;
+    bool lossFromUnrecoverable = false;
     // Packets keep arriving but every frame is lost: the decoder sits waiting
     // for a recovery frame, so it reports neither frames nor gaps, and the one
     // gap it reports afterwards looks like an outage. The link is carrying the
@@ -79,6 +82,7 @@ int BitratePolicy::decide(State& s, const Window& in)
         w.lossEvents = std::max<uint32_t>(w.lossEvents, 2);
         w.lostFrames = std::max(w.lostFrames, w.unrecoverableFrames);
         w.longestLossEvent = 0;
+        lossFromUnrecoverable = true;
     }
     s.tick++;
     s.ticksSinceChange++;
@@ -116,11 +120,15 @@ int BitratePolicy::decide(State& s, const Window& in)
     // Repeated loss events. Loss during the hold is ignored entirely: frames
     // encoded at the old bitrate are still in flight.
     bool repeatedLoss = false;
+    int lossGapMs = 0;
     if (w.lossEvents > 0) {
         s.cleanTicks = 0;
         if (!holding) {
             repeatedLoss = w.lossEvents >= 2 ||
                            (s.lastLossEventTick != 0 && s.tick - s.lastLossEventTick <= kRepeatLossTicks);
+            if (s.lastLossEventTick != 0) {
+                lossGapMs = (int)(s.tick - s.lastLossEventTick) * kTickMs;
+            }
             s.lastLossEventTick = s.tick;
         }
     }
@@ -135,6 +143,26 @@ int BitratePolicy::decide(State& s, const Window& in)
         if (next >= s.currentKbps) {
             // Already at the floor: nothing to change, and nothing to remember
             return s.currentKbps;
+        }
+        if (lossFromUnrecoverable) {
+            s.cutReason = "frames lost beyond repair while waiting for recovery";
+            s.cutReasonValue = (int)w.unrecoverableFrames;
+        }
+        else if (repeatedLoss && w.lossEvents >= 2) {
+            s.cutReason = "loss events in one window";
+            s.cutReasonValue = (int)w.lossEvents;
+        }
+        else if (repeatedLoss) {
+            s.cutReason = "loss event soon after the last one (ms apart)";
+            s.cutReasonValue = lossGapMs;
+        }
+        else if (s.severeQueueingTicks >= kQueueDelaySevereTicks) {
+            s.cutReason = "severe standing queue (ms above the baseline)";
+            s.cutReasonValue = w.queueDelayMs;
+        }
+        else {
+            s.cutReason = "standing queue (ms above the baseline)";
+            s.cutReasonValue = w.queueDelayMs;
         }
         s.capKbps = std::max(s.floorKbps, roundKbps(s.currentKbps * kCapFactor));
         s.holdTicks = kHoldTicks;

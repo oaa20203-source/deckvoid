@@ -74,6 +74,9 @@ public:
         int capLiftWaitTicks = 0;       // keyframe hosts: clean windows before probing past the knee
         int cutsSinceReset = 0;         // cuts since the stream last held the ceiling
         int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
+        // Why the last decide() cut, for the log (host item 18); "" when it did not
+        const char* cutReason = "";
+        int cutReasonValue = 0;         // the value that crossed the line (events, ms or frames)
     };
 
     static State initial(int ceilingKbps, int fps, int startKbps = 0);

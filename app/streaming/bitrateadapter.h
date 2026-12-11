@@ -30,7 +30,8 @@ public:
     static void noteKeyFrame(uint64_t nowUs) { s_LastKeyFrameUs.store(nowUs, std::memory_order_relaxed); }
     // Called from the video decoder thread for every frame: when the frame was
     // complete (last packet; LiGetMicroseconds clock) and its RTP timestamp (90 kHz, host clock)
-    static void noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp);
+    // hostProcessingUs: the host's capture-to-send time for this frame, 0 when unknown
+    static void noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp, uint32_t hostProcessingUs);
 
     // Start for a stream at the user's bitrate (the ceiling) and frame rate. Safe to call once per stream.
     static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0);
@@ -46,6 +47,7 @@ private:
     static std::atomic<uint32_t> s_LongestLossEvent;
     static std::atomic<uint64_t> s_LastKeyFrameUs;
     static std::atomic<int64_t> s_WindowMinDelayUs;
+    static std::atomic<uint32_t> s_WindowMaxHostUs;
     static std::atomic<bool> s_ResetTiming;
     static std::atomic<bool> s_Stop;
     static QThread* s_Thread;

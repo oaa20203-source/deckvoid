@@ -200,6 +200,32 @@ private slots:
         QCOMPARE(clean(u, 50, 60, 22), 84000);
     }
 
+    void eachCutNamesItsTrigger()
+    {
+        auto s = fresh();
+        repeatedLoss(s);
+        QCOMPARE(QString(s.cutReason), QString("loss event soon after the last one (ms apart)"));
+        QCOMPARE(s.cutReasonValue, 1000);
+        auto t = fresh();
+        step(t, win(50, 2, 8));
+        QCOMPARE(QString(t.cutReason), QString("loss events in one window"));
+        QCOMPARE(t.cutReasonValue, 2);
+        auto u = fresh();
+        step(u, win(60, 0, 0, 30));
+        step(u, win(60, 0, 0, 30));
+        step(u, win(60, 0, 0, 31));
+        QCOMPARE(QString(u.cutReason), QString("standing queue (ms above the baseline)"));
+        QCOMPARE(u.cutReasonValue, 31);
+        auto v = fresh();
+        step(v, win(60, 0, 0, 150));
+        step(v, win(60, 0, 0, 160));
+        QCOMPARE(QString(v.cutReason), QString("severe standing queue (ms above the baseline)"));
+        QCOMPARE(v.cutReasonValue, 160);
+        // A window that does not cut names nothing
+        step(v, win(60));
+        QCOMPARE(QString(v.cutReason), QString(""));
+    }
+
     void delayAboveTwentyMsBlocksEveryStepUp()
     {
         auto s = fresh(84000, 120, true);

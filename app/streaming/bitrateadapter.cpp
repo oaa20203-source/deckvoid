@@ -18,6 +18,7 @@ std::atomic<uint32_t> BitrateAdapter::s_LostFrames{0};
 std::atomic<uint32_t> BitrateAdapter::s_LongestLossEvent{0};
 std::atomic<uint64_t> BitrateAdapter::s_LastKeyFrameUs{0};
 std::atomic<int64_t> BitrateAdapter::s_WindowMinDelayUs{INT64_MAX};
+std::atomic<uint32_t> BitrateAdapter::s_WindowMaxHostUs{0};
 std::atomic<bool> BitrateAdapter::s_ResetTiming{false};
 std::atomic<bool> BitrateAdapter::s_Stop{false};
 QThread* BitrateAdapter::s_Thread = nullptr;
@@ -45,7 +46,7 @@ void BitrateAdapter::noteLossEvent(uint32_t lostFrames)
     }
 }
 
-void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp)
+void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp, uint32_t hostProcessingUs)
 {
     // Decoder thread only
     static uint32_t s_LastRtp = 0;
@@ -63,8 +64,14 @@ void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp)
     }
     s_LastRtp = rtpTimestamp;
     const int64_t rtpUs = int64_t(((s_Wraps << 32) | rtpTimestamp) * 1000 / 90);
-    // One-way delay plus the (constant) offset between the two clocks
-    const int64_t delayUs = int64_t(completeUs) - rtpUs;
+    // One-way delay plus the (constant) offset between the two clocks. The stamp
+    // is the capture time, so the host's own capture-to-send time is taken out:
+    // a slower encoder under GPU load is not a queue on the link (host item 18).
+    const int64_t delayUs = int64_t(completeUs) - rtpUs - int64_t(hostProcessingUs);
+    uint32_t maxHost = s_WindowMaxHostUs.load(std::memory_order_relaxed);
+    while (hostProcessingUs > maxHost &&
+           !s_WindowMaxHostUs.compare_exchange_weak(maxHost, hostProcessingUs, std::memory_order_relaxed)) {
+    }
     int64_t current = s_WindowMinDelayUs.load(std::memory_order_relaxed);
     while (delayUs < current &&
            !s_WindowMinDelayUs.compare_exchange_weak(current, delayUs, std::memory_order_relaxed)) {
@@ -156,6 +163,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
         // How far this window's best-case delay sits above the uncongested baseline
         const int64_t windowMin = s_WindowMinDelayUs.exchange(INT64_MAX);
+        const uint32_t windowMaxHostUs = s_WindowMaxHostUs.exchange(0);
         windowMins[windowIndex] = windowMin;
         windowIndex = (windowIndex + 1) % kDelayBaselineWindows;
         const int64_t baseline = *std::min_element(std::begin(windowMins), std::end(windowMins));
@@ -222,11 +230,17 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                 state.floorKbps = std::min(state.floorKbps, applied);
             }
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Adaptive bitrate: %d -> %d kbps%s (%u loss events, %u frames lost, longest %u, queue delay %d ms%s, knee %d kbps, %s)",
+                        "Adaptive bitrate: %d -> %d kbps%s (%u loss events, %u frames lost, longest %u, queue delay %d ms%s, "
+                        "host processing up to %.1f ms, %u frames, knee %d kbps, %s)",
                         previous, applied, applied != next ? " (host clamped the request)" : "",
                         window.lossEvents, window.lostFrames, window.longestLossEvent, window.queueDelayMs,
-                        window.outage ? ", outage" : "", state.capKbps,
+                        window.outage ? ", outage" : "", windowMaxHostUs / 1000.0, window.received, state.capKbps,
                         state.inPlaceChanges ? "in-place host" : "keyframe host");
+            if (next < previous && state.cutReason[0] != '\0') {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: step down triggered by %s: %d",
+                            state.cutReason, state.cutReasonValue);
+            }
         }
         else if (status == 400) {
             // The bitrate does not fit the host's pacing ceiling. Going up: treat the
