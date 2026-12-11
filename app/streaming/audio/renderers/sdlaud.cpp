@@ -59,6 +59,9 @@ bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* 
     }
 
     m_AudioBuffer = SDL_malloc(m_FrameSize);
+    m_Channels = opusConfig->channelCount;
+    // Room for a chunk stretched by up to 4% (and then some)
+    m_StretchBuffer = (float*)SDL_malloc(m_FrameSize * 2);
     if (m_AudioBuffer == nullptr) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Failed to allocate audio buffer");
@@ -96,6 +99,7 @@ SdlAudioRenderer::~SdlAudioRenderer()
     if (m_AudioBuffer != nullptr) {
         SDL_free(m_AudioBuffer);
     }
+    SDL_free(m_StretchBuffer);
 
     SDL_QuitSubSystem(SDL_INIT_AUDIO);
     SDL_assert(!SDL_WasInit(SDL_INIT_AUDIO));
@@ -104,6 +108,31 @@ SdlAudioRenderer::~SdlAudioRenderer()
 void* SdlAudioRenderer::getAudioBuffer(int*)
 {
     return m_AudioBuffer;
+}
+
+namespace {
+constexpr Uint32 kEmergencyDropMs = 80;
+// Squeeze while more than this is waiting in Moonlight's queue
+constexpr Uint32 kSqueezeAboveMs = 20;
+// Stretch while the speaker holds this little and nothing is waiting
+constexpr Uint32 kStretchBelowMs = 5;
+// 4% faster or slower: below what the ear notices as pitch on short spans
+constexpr double kStretchShare = 0.04;
+}
+
+Uint32 SdlAudioRenderer::resample(const float* in, Uint32 inFrames, Uint32 outFrames)
+{
+    // Linear interpolation over the chunk, end points kept so chunks join
+    for (Uint32 i = 0; i < outFrames; i++) {
+        const double pos = outFrames > 1 ? (double)i * (inFrames - 1) / (outFrames - 1) : 0;
+        const Uint32 a = (Uint32)pos;
+        const Uint32 b = SDL_min(a + 1, inFrames - 1);
+        const float t = (float)(pos - a);
+        for (Uint32 c = 0; c < m_Channels; c++) {
+            m_StretchBuffer[i * m_Channels + c] = in[a * m_Channels + c] * (1 - t) + in[b * m_Channels + c] * t;
+        }
+    }
+    return outFrames * m_Channels * sizeof(float);
 }
 
 bool SdlAudioRenderer::submitAudio(int bytesWritten)
@@ -116,13 +145,10 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
     const Uint32 pendingMs = (Uint32)LiGetPendingAudioDuration();
     const Uint32 deviceMsBefore = SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs;
 
-    // Catch up when audio has backed up in Moonlight's queue. Stock Moonlight
-    // drops every chunk while more than 30 ms is waiting; on Wi-Fi, packets
-    // arrive in bursts, so that dropped runs of audio and crackled. DeckVoid
-    // keeps the same 30 ms target (no extra delay) but drops at most every
-    // other chunk, so a burst costs short gaps instead of a run of silence.
-    // The threshold adapts to bursty links (see m_DropThresholdMs)
-    if (pendingMs > m_DropThresholdMs && !m_DroppedLastChunk) {
+    // Emergencies only: with more than 80 ms waiting (a long stall that
+    // released at once), squeezing would take seconds, so drop chunks (at most
+    // every other one). Normal clumps are absorbed by squeezing below.
+    if (pendingMs > kEmergencyDropMs && !m_DroppedLastChunk) {
         m_DroppedLastChunk = true;
         m_StatDropped++;
         logAudioStats(pendingMs, deviceMsBefore);
@@ -156,7 +182,30 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         m_StatUnderruns++;
     }
 
-    if (SDL_QueueAudio(m_AudioDevice, m_AudioBuffer, bytesWritten) < 0) {
+    // Stretch or squeeze this chunk to follow the clumps (see m_StretchBuffer)
+    const void* chunk = m_AudioBuffer;
+    int chunkBytes = bytesWritten;
+    if (m_StretchBuffer != nullptr) {
+        const Uint32 inFrames = bytesWritten / (m_Channels * sizeof(float));
+        const Uint32 waitingMs = (Uint32)LiGetPendingAudioDuration();
+        const Uint32 deviceBytes = SDL_GetQueuedAudioSize(m_AudioDevice);
+        const Uint32 deviceMs = deviceBytes * m_FrameDurationMs / m_FrameSize;
+        Uint32 outFrames = inFrames;
+        if (waitingMs > kSqueezeAboveMs) {
+            outFrames = (Uint32)(inFrames * (1 - kStretchShare) + 0.5);
+            m_StatSqueezed++;
+        }
+        else if (waitingMs == 0 && deviceMs <= kStretchBelowMs && m_StartedPlaying) {
+            outFrames = (Uint32)(inFrames * (1 + kStretchShare) + 0.5);
+            m_StatStretched++;
+        }
+        if (outFrames != inFrames && inFrames > 1) {
+            chunkBytes = (int)resample((const float*)m_AudioBuffer, inFrames, outFrames);
+            chunk = m_StretchBuffer;
+        }
+    }
+
+    if (SDL_QueueAudio(m_AudioDevice, chunk, chunkBytes) < 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "Failed to queue audio sample: %s",
                      SDL_GetError());
@@ -203,33 +252,17 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         m_CalmSeconds = 0;
     }
 
-    // Adapt the drop threshold: bursts that keep pushing the queue past it
-    // raise it (up to 50 ms); 30 calm seconds well under it lower it again
-    const Uint32 previousDropMs = m_DropThresholdMs;
-    if (m_StatDropped >= 3) {
-        m_DropThresholdMs = SDL_min(50u, m_DropThresholdMs + 10);
-        m_DropCalmSeconds = 0;
-    }
-    else if (m_StatDropped == 0 && m_StatMaxPendingMs + 10 < m_DropThresholdMs) {
-        if (++m_DropCalmSeconds >= 30) {
-            m_DropThresholdMs = SDL_max(30u, m_DropThresholdMs - 5);
-            m_DropCalmSeconds = 0;
-        }
-    }
-    else {
-        m_DropCalmSeconds = 0;
-    }
-
     // One line per second, only when something is worth seeing
-    if (m_StatDropped != 0 || m_StatUnderruns != 0 || m_StatMaxPendingMs > m_DropThresholdMs ||
-            previousTarget != m_TargetDeviceMs || previousDropMs != m_DropThresholdMs) {
+    if (m_StatDropped != 0 || m_StatUnderruns != 0 || m_StatMaxPendingMs > kSqueezeAboveMs ||
+            previousTarget != m_TargetDeviceMs || m_StatSqueezed != 0 || m_StatStretched != 0) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                    "Audio 1s: played %u, dropped %u, speaker ran dry %u, max waiting %u ms, max device queue %u ms, speaker buffer %u -> %u ms, drop above %u -> %u ms",
+                    "Audio 1s: played %u, dropped %u, speaker ran dry %u, max waiting %u ms, max device queue %u ms, speaker buffer %u -> %u ms, squeezed %u, stretched %u",
                     m_StatQueued, m_StatDropped, m_StatUnderruns, m_StatMaxPendingMs, m_StatMaxDeviceMs,
-                    previousTarget, m_TargetDeviceMs, previousDropMs, m_DropThresholdMs);
+                    previousTarget, m_TargetDeviceMs, m_StatSqueezed, m_StatStretched);
     }
     m_StatWindowStartMs = now;
     m_StatQueued = m_StatDropped = m_StatUnderruns = 0;
+    m_StatSqueezed = m_StatStretched = 0;
     m_StatMaxPendingMs = m_StatMaxDeviceMs = 0;
 }
 

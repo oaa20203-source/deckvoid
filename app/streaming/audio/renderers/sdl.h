@@ -35,15 +35,20 @@ private:
     Uint32 m_StatMaxPendingMs = 0;
     Uint32 m_StatMaxDeviceMs = 0;
     bool m_StartedPlaying = false;
-    // Catch-up drops are spread out (at most every other chunk) so a burst of
-    // late packets costs a few short gaps instead of a run of missing audio.
+    // Catch-up drops (emergencies only, see submitAudio) are spread out, at
+    // most every other chunk.
     bool m_DroppedLastChunk = false;
-    // Audio waiting beyond this is dropped to keep delay down. Starts at 30 ms
-    // and rises to 50 ms when packets arrive in bursts (Wi-Fi), where the queue
-    // swings past 30 ms on its own and dropping cost ~3% of the audio.
-    Uint32 m_DropThresholdMs = 30;
-    Uint32 m_DropCalmSeconds = 0;
     Uint32 m_StreamSeconds = 0;        // seconds of stats so far (startup grace)
+
+    // Stretch and squeeze: on Wi-Fi audio arrives in clumps, so the queue
+    // swings between empty (a gap) and backed up (a drop). Instead, a chunk is
+    // played up to 4% slower while the speaker runs low and up to 4% faster
+    // while audio waits, which is inaudible and keeps the delay steady.
+    Uint32 resample(const float* in, Uint32 inFrames, Uint32 outFrames);
+    float* m_StretchBuffer = nullptr;
+    Uint32 m_Channels = 2;
+    Uint32 m_StatSqueezed = 0;
+    Uint32 m_StatStretched = 0;
 
     // Adaptive speaker buffer, for the lowest latency the link allows: keep
     // 20 ms queued for the speaker, grow by 10 ms (to 60 ms) in any second where
