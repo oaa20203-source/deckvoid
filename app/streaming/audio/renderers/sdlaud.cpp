@@ -1,5 +1,34 @@
 #include "sdl.h"
 
+#ifdef Q_OS_DARWIN
+#include <CoreAudio/CoreAudio.h>
+
+// Sets the default output device's IO period for this process; logs and
+// returns false if the device refuses
+static bool setMacOutputBufferFrames(UInt32 frames)
+{
+    AudioObjectPropertyAddress defaultOut = { kAudioHardwarePropertyDefaultOutputDevice,
+                                              kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    AudioDeviceID device = kAudioObjectUnknown;
+    UInt32 size = sizeof(device);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultOut, 0, nullptr, &size, &device) != noErr ||
+            device == kAudioObjectUnknown) {
+        return false;
+    }
+    AudioObjectPropertyAddress bufferSize = { kAudioDevicePropertyBufferFrameSize,
+                                              kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    UInt32 previous = 0, now = 0;
+    size = sizeof(previous);
+    AudioObjectGetPropertyData(device, &bufferSize, 0, nullptr, &size, &previous);
+    const OSStatus status = AudioObjectSetPropertyData(device, &bufferSize, 0, nullptr, sizeof(frames), &frames);
+    size = sizeof(now);
+    AudioObjectGetPropertyData(device, &bufferSize, 0, nullptr, &size, &now);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Audio device period: %u -> %u frames (asked %u, status %d)",
+                (unsigned)previous, (unsigned)now, (unsigned)frames, (int)status);
+    return status == noErr && now == frames;
+}
+#endif
+
 #include <QtGlobal>
 
 #include <Limelight.h>
@@ -38,9 +67,27 @@ bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* 
     // measured 194 of 200 chunks a second played, the rest arriving to a full
     // queue and dropped (~3% of the audio, as gaps). 15 ms keeps up; 20 ms
     // never runs empty.
-    want.samples = SDL_max(480, opusConfig->samplesPerFrame * 2);
-    m_MinTargetDeviceMs = 20;
-    m_TargetDeviceMs = 20;
+    // !ink: the 20 ms floor came from the Mac's audio device pulling 512
+    // frames (10.7 ms) at a time. Asking the device (for this process only)
+    // for 240-frame periods makes it pull every 5 ms, matching the host's
+    // 5 ms packets, so the queue can be shallower: 15 ms instead of 20, plus
+    // 5.7 ms less in the device period (about 10.7 ms less audio delay).
+    // Simulated: 10 ms underruns ~11 times in 2 min while the host still
+    // sends 10 ms pairs and the Mac clock runs fast; 15 ms is clean with both
+    // pairs and 5 ms singles. Underruns still grow the target by 10 ms.
+    // INK_AUDIO_IO_FRAMES=0 keeps the old setup.
+    const int ioFrames = qEnvironmentVariableIsSet("INK_AUDIO_IO_FRAMES") ?
+        qEnvironmentVariableIntValue("INK_AUDIO_IO_FRAMES") : 240;
+    if (ioFrames >= 64 && ioFrames <= 1024 && setMacOutputBufferFrames((UInt32)ioFrames)) {
+        want.samples = ioFrames;
+        m_MinTargetDeviceMs = 15;
+        m_TargetDeviceMs = 15;
+    }
+    else {
+        want.samples = SDL_max(480, opusConfig->samplesPerFrame * 2);
+        m_MinTargetDeviceMs = 20;
+        m_TargetDeviceMs = 20;
+    }
 #else
     want.samples = SDL_max(480, opusConfig->samplesPerFrame * 3);
 #endif
