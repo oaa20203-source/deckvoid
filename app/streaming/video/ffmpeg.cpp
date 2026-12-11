@@ -3645,6 +3645,26 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 #ifdef AV_CODEC_FLAG_COPY_OPAQUE
     if (m_VideoDecoderCtx->flags & AV_CODEC_FLAG_COPY_OPAQUE) {
         FrameCaptureTimestamp::attach(m_Pkt, du->captureStartHostUs);
+        // !ink: matches the host's "Late frame N" line (same frame index), so
+        // a freeze splits into host vs air vs client. Over 50 ms from host
+        // pickup to fully received, or 50 ms to receive it; at most every 2 s.
+        {
+            const uint64_t nowUs = LiGetMicroseconds();
+            const uint64_t receiveUs = du->enqueueTimeUs > du->receiveTimeUs ? du->enqueueTimeUs - du->receiveTimeUs : 0;
+            int64_t pickupToReceivedUs = -1;
+            LI_CAPTURE_CLOCK_ESTIMATE clock;
+            if (du->captureStartHostUs != 0 && LiGetCaptureClockEstimate(du->captureStartHostUs, &clock)) {
+                pickupToReceivedUs = (int64_t)du->enqueueTimeUs - ((int64_t)du->captureStartHostUs + clock.offsetUs);
+            }
+            if ((receiveUs > 50000 || pickupToReceivedUs > 50000) && nowUs - m_LastLateFrameLogUs >= 2000000) {
+                m_LastLateFrameLogUs = nowUs;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Late frame %d: host pickup to fully received %.1f ms (receiving took %.1f ms, host %.1f ms)%s",
+                            du->frameNumber, pickupToReceivedUs >= 0 ? pickupToReceivedUs / 1000.0 : -1.0,
+                            receiveUs / 1000.0, du->frameHostProcessingLatency / 10.0,
+                            du->frameType == FRAME_TYPE_IDR ? ", keyframe" : "");
+            }
+        }
         // !ink capture timing v2: host time from game composition to pickup
         if (du->captureCompositionHostUs != 0 && du->captureStartHostUs >= du->captureCompositionHostUs &&
                 du->captureStartHostUs - du->captureCompositionHostUs < 1000000) {
