@@ -233,6 +233,12 @@ public:
     // GET /api/abr/capabilities (omar_apollo hosts). False when the host has no such
     // endpoint or the request fails; then nothing is known and the caller falls back.
     bool getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace);
+    // The "encoder" object of /api/abr/capabilities (agreed with the host
+    // 2026-12-11): how hard the encoder works over the last window. Returns -1
+    // when the host does not report it (unknown), 1 when the encoder is losing
+    // detail (frames at its max QP, or average QP in the top quarter of its
+    // range), 0 otherwise.
+    int getAbrEncoderPressure(int timeoutMs);
 
     QImage
     getBoxArt(int appId);

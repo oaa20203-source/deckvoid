@@ -119,7 +119,8 @@ int BitratePolicy::decide(State& s, const Window& in)
     // How busy the content is: windows with too few frames (a still screen) are light
     const int usedPct = (w.usedKbps > 0 && s.currentKbps > 0) ? int((int64_t)w.usedKbps * 100 / s.currentKbps) :
                         (w.received < kMinFramesPerWindow ? 0 : -1);
-    if (usedPct >= kDemandUsedPct) {
+    const bool demanding = w.encoderPressure >= 0 ? w.encoderPressure == 1 : usedPct >= kDemandUsedPct;
+    if (demanding) {
         s.demandTicks++;
         s.lightTicks = 0;
     }

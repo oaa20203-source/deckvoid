@@ -168,6 +168,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     std::fill(std::begin(rttMins), std::end(rttMins), UINT32_MAX);
     int rttIndex = 0;
     int frozenTicks = 0;
+    bool encoderPressureSeen = false;
 
     NvHTTP http(computer);
     int64_t windowMins[kDelayBaselineWindows];
@@ -233,6 +234,17 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         // recovery frame still receives (dropped) packets, so it is not one
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
+
+        // How hard the host's encoder works: asked only where a boost is possible
+        if (state.inPlaceChanges && state.boostCeilingKbps > state.ceilingKbps &&
+                state.currentKbps >= state.ceilingKbps) {
+            window.encoderPressure = http.getAbrEncoderPressure(300);
+            if (window.encoderPressure >= 0 && !encoderPressureSeen) {
+                encoderPressureSeen = true;
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: host reports encoder pressure; busy scenes judged by it");
+            }
+        }
 
         // The control link's round trip over its uncongested baseline: it rises
         // with a Wi-Fi queue before video frames show any delay

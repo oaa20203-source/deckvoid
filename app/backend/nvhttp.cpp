@@ -708,6 +708,33 @@ NvHTTP::getAbrCapabilities(int timeoutMs, bool* wireBudget, bool* inPlace)
 }
 
 int
+NvHTTP::getAbrEncoderPressure(int timeoutMs)
+{
+    try {
+        const QString response = openConnectionToString(m_BaseUrlHttps, "api/abr/capabilities", nullptr,
+                                                        timeoutMs, NvLogLevel::NVLL_NONE);
+        const QJsonDocument doc = QJsonDocument::fromJson(response.toUtf8());
+        if (!doc.isObject()) {
+            return -1;
+        }
+        const QJsonObject encoder = doc.object().value("encoder").toObject();
+        if (encoder.value("frames_at_qp_max").isDouble() && encoder.value("frames_at_qp_max").toDouble() > 0) {
+            return 1;
+        }
+        if (encoder.value("avg_qp").isDouble() && encoder.value("qp_max").isDouble() &&
+                encoder.value("qp_max").toDouble() > 0) {
+            return encoder.value("avg_qp").toDouble() >= 0.75 * encoder.value("qp_max").toDouble() ? 1 : 0;
+        }
+        if (encoder.value("frames_at_qp_max").isDouble()) {
+            return 0;
+        }
+        return -1;
+    } catch (const std::exception&) {
+        return -1;
+    }
+}
+
+int
 NvHTTP::setRuntimeBitrate(int kbps, int timeoutMs, int* appliedKbps)
 {
     try {

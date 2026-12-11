@@ -373,6 +373,28 @@ private slots:
         QCOMPARE(content(s, 0.8, 160), 90000);
     }
 
+    void encoderPressureFromTheHostReplacesTheShareUsed()
+    {
+        // 90% used, but the encoder is not losing detail: no boost
+        auto s = boostable();
+        for (int i = 0; i < 20; i++) {
+            Window w = win(60);
+            w.usedKbps = int(s.currentKbps * 0.9);
+            w.encoderPressure = 0;
+            step(s, w);
+        }
+        QCOMPARE(s.currentKbps, 60000);
+        // 40% used, but the encoder is at its max QP: boost
+        auto t = boostable();
+        for (int i = 0; i < 6; i++) {
+            Window w = win(60);
+            w.usedKbps = int(t.currentKbps * 0.4);
+            w.encoderPressure = 1;
+            step(t, w);
+        }
+        QCOMPARE(t.currentKbps, 66000);
+    }
+
     void boostOffOrKeyframeHostsNeverGoAbove()
     {
         auto off = boostable(0);

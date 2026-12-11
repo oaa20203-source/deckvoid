@@ -53,6 +53,9 @@
 // The user's bitrate is the ceiling: the stream starts there. Busy scenes can go
 // above it (in-place hosts only, where a change costs no keyframe):
 // - Demand is how much of the current bitrate the encoded frames actually use.
+//   (The encoder fills whatever bitrate it gets, so when the host reports how
+//   hard its encoder works, that replaces the share used: a boost needs the
+//   encoder to be losing detail.)
 //   A scene that keeps using 60% or more of it for 1.5 s, on a clean link, may
 //   step past the ceiling, +10% every 3 s, up to the boost ceiling (the user's
 //   bitrate plus the boost they chose; 0% turns it off).
@@ -81,6 +84,7 @@ public:
         uint32_t unrecoverableFrames = 0; // frames the network lost beyond repair, decoded or not
         int usedKbps = 0;               // what the received frames carried, as a bitrate (0 when unknown)
         int linkDelayMs = 0;            // control round trip above its baseline (0 when unknown)
+        int encoderPressure = -1;       // host: 1 encoder losing detail, 0 not, -1 unknown
     };
 
     struct State {
