@@ -204,6 +204,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     int rttIndex = 0;
     int frozenTicks = 0;
     bool encoderPressureSeen = false;
+    int abrStatusFailures = 0;
     bool sendStallsSeen = false;
     int lastSendStalls = 0;
     bool hostHasAbrStatus = false;
@@ -288,11 +289,21 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
         // The host's view of the last window: send stalls (its socket backing
         // up, before the round trip rises) and how hard its encoder works.
-        // Asked only of hosts with /api/abr/capabilities; a host that stops
-        // answering is asked again after a minute.
+        // Asked only of hosts with /api/abr/capabilities. One unanswered ask is
+        // usually a Wi-Fi spike (the 300 ms timeout), exactly when stalls
+        // matter: backing off a minute after one blinded the stall signal for
+        // ~1 min after each spike. Only 5 unanswered in a row back off.
         if (hostHasAbrStatus && state.tick >= abrStatusRetryTick) {
             if (!http.getAbrStatus(300, &window.encoderPressure, &window.sendStalls)) {
-                abrStatusRetryTick = state.tick + 120;
+                if (++abrStatusFailures >= 5) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Adaptive bitrate: host status unanswered 5 times in a row; asking again in 1 min");
+                    abrStatusRetryTick = state.tick + 120;
+                    abrStatusFailures = 0;
+                }
+            }
+            else {
+                abrStatusFailures = 0;
             }
             if (window.encoderPressure >= 0 && !encoderPressureSeen) {
                 encoderPressureSeen = true;
