@@ -288,6 +288,16 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
         window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
 
+#ifdef Q_OS_DARWIN
+        // The Mac's radio, when it changes (and at the start), to line up
+        // drops and clumps with the link
+        if (wifi && state.tick % kWifiRateTicks == 0) {
+            const char* link = macWifiLinkChange(state.tick == 0);
+            if (link[0] != '\0') {
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Mac Wi-Fi: %s", link);
+            }
+        }
+#endif
         // The Wi-Fi link speed changes as the Mac moves or the air gets busy
         if (wifi && state.tick % kWifiRateTicks == 0) {
             const int limit = wifiBoostCeiling();
