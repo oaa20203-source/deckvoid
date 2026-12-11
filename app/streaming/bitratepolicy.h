@@ -43,11 +43,11 @@
 // - In-place hosts change the bitrate on the next frame without a keyframe, so
 //   recovery is quick: after 3 clean seconds, once the network delay has
 //   settled (under 20 ms over its baseline), the bitrate goes straight back to
-//   the user's. A return that fails within 30 s rests at the knee (90% of the
+//   the user's. A return that fails within 2 min rests at the knee (90% of the
 //   rate that failed) for 1 minute, doubling with each failure in a row (up to
 //   8 minutes); the clean time before a return doubles too (3, 6, 12 s), and
-//   later returns climb in halves of the gap instead of one jump. A minute
-//   held at the user's bitrate resets this. (Host advice: the encoder settles
+//   later returns climb in halves of the gap instead of one jump. Two minutes
+//   held at the user's bitrate reset this. (Host advice: the encoder settles
 //   in a few hundred ms; avoid up-down-up within seconds.)
 // - Host send stalls (its socket buffer full past a retry: the Wi-Fi card
 //   backing up, seen before the round trip rises) cut at once like a delay

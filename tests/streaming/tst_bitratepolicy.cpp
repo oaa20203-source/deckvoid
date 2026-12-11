@@ -501,6 +501,24 @@ private slots:
         QCOMPARE(clean(s, 1), 84000);
     }
 
+    // 2026-12-11: the link held 58.5 Mbps but not 60. A failure 47 s after
+    // reaching the user's bitrate also counts, so it rests at the knee
+    // instead of climbing straight back into the same loss
+    void aReturnThatFailsWithinTwoMinutesRestsAtTheKnee()
+    {
+        auto s = fresh(60000, 120, true);
+        sustainedLoss(s);
+        clean(s, 6);
+        QCOMPARE(s.currentKbps, 60000);
+        clean(s, 94);                         // 47 s at 60 Mbps
+        sustainedLoss(s);
+        QCOMPARE(s.failedReturns, 1);
+        QVERIFY(s.kneeRestTicks > 0);
+        clean(s, 40);                         // 20 s later: still under the knee
+        QVERIFY(s.currentKbps <= s.capKbps);
+        QVERIFY(s.currentKbps < 60000);
+    }
+
     void aFailedReturnRestsAtTheKnee()
     {
         auto s = fresh(84000, 120, true);
@@ -514,9 +532,9 @@ private slots:
         QCOMPARE(clean(s, 90), 75500);
         clean(s, 40);
         QCOMPARE(s.currentKbps, 84000);     // after the rest, up in steps
-        // A cut long after the return (a minute held resets the failures) goes
+        // A cut long after the return (2 min held resets the failures) goes
         // straight back again
-        clean(s, 130);
+        clean(s, 250);
         QCOMPARE(s.failedReturns, 0);
         sustainedLoss(s);
         QCOMPARE(clean(s, 6), 84000);
@@ -544,10 +562,12 @@ private slots:
         sustainedLoss(s);                     // failed return 2: the knee rest doubles
         QCOMPARE(s.failedReturns, 2);
         QCOMPARE(s.kneeRestTicks, 240);
-        // A minute held at the user's bitrate resets it all
+        // Two minutes held at the user's bitrate reset it all (one is not enough)
         auto t = fresh(84000, 120, true);
         t.failedReturns = 2;
         t.ticksSinceRestore = 0;
+        clean(t, 120);
+        QCOMPARE(t.failedReturns, 2);
         clean(t, 120);
         QCOMPARE(t.failedReturns, 0);
     }

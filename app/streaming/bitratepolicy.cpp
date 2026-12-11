@@ -30,10 +30,13 @@ constexpr int kHoldTicks = 4;
 // In-place hosts: a change costs nothing, so recovery is one step back
 constexpr int kFastCleanTicks = 6;          // 3 s clean
 constexpr int kFastEveryTicks = 6;          // at most every 3 s
-constexpr int kRestoreFailTicks = 60;       // a cut within 30 s of going back failed the restore
+// A cut within 2 min of going back failed the restore (seen 2026-12-11: the
+// link held 58.5 Mbps but not 60; failures 4 s and 47 s after each return to 60
+// made it climb straight back each time, with a burst of loss)
+constexpr int kRestoreFailTicks = 240;
 constexpr int kKneeRestTicks = 120;         // then rest at the knee for 1 min
 constexpr int kMaxKneeRestTicks = 960;      // doubling per failure in a row, up to 8 min
-constexpr int kReturnResetTicks = 120;      // 1 min held at the user's bitrate resets the failures
+constexpr int kReturnResetTicks = 240;      // 2 min held at the user's bitrate resets the failures
 
 // Keyframe hosts: every change costs a keyframe, so few and large steps
 constexpr int kSlowCleanTicks = 20;         // 10 s
