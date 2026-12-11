@@ -115,10 +115,6 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
 
     const Uint32 pendingMs = (Uint32)LiGetPendingAudioDuration();
     const Uint32 deviceMsBefore = SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs;
-    if (m_StartedPlaying && deviceMsBefore == 0) {
-        // The speaker had nothing left to play: an audible gap
-        m_StatUnderruns++;
-    }
 
     // Catch up when audio has backed up in Moonlight's queue. Stock Moonlight
     // drops every chunk while more than 30 ms is waiting; on Wi-Fi, packets
@@ -150,6 +146,14 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         }
 
         SDL_Delay(1);
+    }
+
+    // The speaker had nothing left to play: an audible gap. Checked after the
+    // wait above, not before it: with audio backed up, this call starts while
+    // the device is still full, and the gap opens during the wait (a check at
+    // the start saw no underruns while the speaker ran empty 6 times a second).
+    if (m_StartedPlaying && SDL_GetQueuedAudioSize(m_AudioDevice) == 0) {
+        m_StatUnderruns++;
     }
 
     if (SDL_QueueAudio(m_AudioDevice, m_AudioBuffer, bytesWritten) < 0) {
