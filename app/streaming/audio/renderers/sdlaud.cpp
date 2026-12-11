@@ -268,6 +268,15 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         m_StatQueued++;
     }
 
+    {
+        // PC send to Mac speaker, when the host sends audio send times:
+        // this packet's age now, plus what is queued ahead of it
+        const int64_t ageUs = LiGetAudioCaptureAgeUs(LiGetCurrentAudioRtpTimestamp());
+        if (ageUs >= 0 && ageUs < 1000000) {
+            m_SumEndToEndUs += (Uint64)ageUs + (Uint64)SDL_GetQueuedAudioSize(m_AudioDevice) * 1000 * m_FrameDurationMs / m_FrameSize;
+            m_EndToEndSamples++;
+        }
+    }
     logAudioStats(pendingMs, SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs);
     return true;
 }
@@ -316,6 +325,14 @@ void SdlAudioRenderer::logAudioStats(Uint32 pendingMs, Uint32 deviceMs)
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Audio on the Mac (10 s avg): waiting %.1f + speaker queue %.1f + device %.1f = %.1f ms from arrival to speaker",
                     waiting, queued, hardware, waiting + queued + hardware);
+        if (m_EndToEndSamples != 0) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                        "Audio PC send to Mac speaker (10 s avg): %.1f ms (about %.1f ms from capture, adding the host's ~5 ms)",
+                        m_SumEndToEndUs / 1000.0 / m_EndToEndSamples + hardware,
+                        m_SumEndToEndUs / 1000.0 / m_EndToEndSamples + hardware + 5.0);
+            m_SumEndToEndUs = 0;
+            m_EndToEndSamples = 0;
+        }
         m_SummaryStartMs = SDL_GetTicks();
         m_SumPendingMs = m_SumDeviceMs = 0;
         m_SumSamples = 0;
