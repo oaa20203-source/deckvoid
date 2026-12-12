@@ -87,10 +87,27 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
             button = BUTTON_RIGHT;
     }
 
+    if (event->state == SDL_PRESSED) {
+        m_MouseButtonsDown |= 1u << button;
+    }
+    else {
+        m_MouseButtonsDown &= ~(1u << button);
+    }
+
     LiSendMouseButtonEvent(event->state == SDL_PRESSED ?
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
                            button);
+}
+
+void SdlInputHandler::raiseAllMouseButtons()
+{
+    for (int button = BUTTON_LEFT; button <= BUTTON_X2; button++) {
+        if (m_MouseButtonsDown & (1u << button)) {
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+        }
+    }
+    m_MouseButtonsDown = 0;
 }
 
 void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)

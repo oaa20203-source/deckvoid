@@ -4,7 +4,6 @@ import QtQuick.Layouts 1.3
 import QtQuick.Window 2.2
 
 import StreamingPreferences 1.0
-import AutoUpdateChecker 1.0
 import ComputerManager 1.0
 import ComputerModel 1.0
 import SdlGamepadKeyNavigation 1.0
@@ -112,7 +111,7 @@ Flickable {
         StreamingPreferences.autoAdjustBitrate = (name !== "best")
         StreamingPreferences.save()
         // Rebuild the page so every control shows the new values.
-        stackView.replace(settingsPage, "qrc:/gui/SettingsView.qml", { "category": "video" })
+        stackView.replace(settingsPage, "qrc:/gui/ClassicSettingsView.qml")
     }
 
     topMargin: headerHeight
@@ -959,7 +958,6 @@ Flickable {
 
                         Button {
                             text: qsTr("Fix it")
-                            visible: NetworkBuffers.canApply
                             enabled: !NetworkBuffers.busy
                             onClicked: NetworkBuffers.apply()
 
@@ -973,14 +971,6 @@ Flickable {
                             text: qsTr("Copy command")
                             onClicked: NetworkBuffers.copyCommand()
                         }
-                    }
-
-                    Label {
-                        width: parent.width
-                        wrapMode: Text.Wrap
-                        visible: NetworkBuffers.needsFix && !NetworkBuffers.canApply
-                        font.pointSize: 9
-                        text: NetworkBuffers.manualHint + "\n" + NetworkBuffers.manualCommand
                     }
 
                     Label {
@@ -3362,16 +3352,6 @@ Flickable {
                     ToolTip.timeout: 5000
                     ToolTip.visible: hovered
                     ToolTip.text: qsTr("This unlocks extremely high video bitrates for use with Sunshine hosts. It should only be used when streaming over an Ethernet LAN connection.")
-                }
-
-                CheckBox {
-                    width: parent.width
-                    text: qsTr("Notify me about prerelease and nightly updates")
-                    font.pointSize: 12
-                    checked: AutoUpdateChecker.notifyPrereleases
-                    onClicked: AutoUpdateChecker.notifyPrereleases = checked
-                    ToolTip.visible: hovered
-                    ToolTip.text: qsTr("Enabled by default. Turn off to receive only stable update notifications. Updates are never installed automatically.")
                 }
 
                 CheckBox {

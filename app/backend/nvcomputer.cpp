@@ -136,6 +136,7 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
            this->hasCustomName == that.hasCustomName &&
            this->uuid == that.uuid &&
            this->macAddress == that.macAddress &&
+           this->otherMacAddresses == that.otherMacAddresses &&
            this->localAddress == that.localAddress &&
            this->remoteAddress == that.remoteAddress &&
            this->ipv6Address == that.ipv6Address &&

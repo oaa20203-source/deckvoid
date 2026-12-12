@@ -95,7 +95,7 @@ private slots:
         QVERIFY(InkUpdater::bundleMatches(hex, hex));
         QVERIFY(InkUpdater::bundleMatches(hex, hex.toUpper()));
         QVERIFY(!InkUpdater::bundleMatches(hex, QByteArray(64, 'b')));
-        QVERIFY(InkUpdater::bundleMatches(QByteArray(), hex));
+        QVERIFY(!InkUpdater::bundleMatches(QByteArray(), hex));
     }
     void updaterOffersOnlyADifferentBuild()
     {

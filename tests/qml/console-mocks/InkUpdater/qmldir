@@ -1,0 +1,2 @@
+module InkUpdater
+singleton InkUpdater 1.0 InkUpdater.qml

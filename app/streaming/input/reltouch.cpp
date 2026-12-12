@@ -97,8 +97,16 @@ void SdlInputHandler::handleRelativeFingerEvent(SDL_TouchFingerEvent* event)
         // already have normalized values. We'll just multiply them
         // by the stream dimensions to get real X and Y values rather
         // than the client window dimensions.
-        short deltaX = static_cast<short>(event->dx * m_StreamWidth);
-        short deltaY = static_cast<short>(event->dy * m_StreamHeight);
+        // The fraction is carried over, or slow movement would be lost.
+        if (event->type == SDL_FINGERDOWN) {
+            m_RelTouchRemainderX = m_RelTouchRemainderY = 0;
+        }
+        m_RelTouchRemainderX += event->dx * m_StreamWidth;
+        m_RelTouchRemainderY += event->dy * m_StreamHeight;
+        short deltaX = static_cast<short>(m_RelTouchRemainderX);
+        short deltaY = static_cast<short>(m_RelTouchRemainderY);
+        m_RelTouchRemainderX -= deltaX;
+        m_RelTouchRemainderY -= deltaY;
         if (deltaX != 0 || deltaY != 0) {
             LiSendMouseMoveEvent(deltaX, deltaY);
         }

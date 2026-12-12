@@ -361,6 +361,7 @@ private:
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
+    bool m_EndedByUser = false;   // the stream loop ended without a connection error
     int m_TerminationError = 0;
     uint64_t m_StreamStartedMs = 0;
     // An automatic rejoin may only /resume: it must never start an app the

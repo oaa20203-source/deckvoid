@@ -2,6 +2,7 @@
 
 #include <libplacebo/vulkan.h>
 #include <chrono>
+#include <mutex>
 
 // An image-local upload fence. Only the overlay worker waits on it; video
 // continues using the previous completed texture. No presentation prediction.
@@ -31,7 +32,9 @@ public:
             m_Destroy(m_Vulkan->device, m_Semaphore, nullptr);
         }
     }
-    bool wait(pl_tex texture) {
+    // commandLock: see PlVkRenderer::m_CommandLock. Held only while recording, not
+    // during the wait below, which would hold up video.
+    bool wait(pl_tex texture, std::mutex& commandLock) {
         if (!m_Semaphore) return false;
         const uint64_t value = ++m_Value;
         VkImageLayout layout;
@@ -40,6 +43,7 @@ public:
         hold.out_layout = &layout;
         hold.qf = VK_QUEUE_FAMILY_IGNORED;
         hold.semaphore = {m_Semaphore, value};
+        std::unique_lock<std::mutex> lock(commandLock);
         if (!pl_vulkan_hold_ex(m_Vulkan->gpu, &hold)) return false;
         pl_vulkan_release_params release{};
         release.tex = texture;
@@ -48,6 +52,7 @@ public:
         release.semaphore = hold.semaphore;
         pl_vulkan_release_ex(m_Vulkan->gpu, &release);
         pl_gpu_flush(m_Vulkan->gpu);
+        lock.unlock();
         VkSemaphoreWaitInfo wait{};
         wait.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
         wait.semaphoreCount = 1;

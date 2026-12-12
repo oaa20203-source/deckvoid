@@ -1857,10 +1857,9 @@ bool D3D11VARenderer::createOverlayVertexBuffer(Overlay::OverlayType type, int w
         renderRect.y = m_DisplayHeight - height;
     }
     else {
-        // Quick menu: top left (Windows renderers are not part of DeckVoid builds)
-        // Top left
-        renderRect.x = 0;
-        renderRect.y = m_DisplayHeight - height;
+        // Quick menu: centred, like the other renderers
+        renderRect.x = (m_DisplayWidth - width) / 2;
+        renderRect.y = (m_DisplayHeight - height) / 2;
     }
 
     renderRect.w = width;

@@ -23,7 +23,6 @@
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
-#include <atomic>
 #include <thread>
 #include <pthread.h>
 
@@ -364,13 +363,19 @@ public:
                                                    chromaOffset[1]);
 
         // Set the EDR metadata for HDR10 to enable OS tonemapping
-        if (frame->color_trc == AVCOL_TRC_SMPTE2084 && m_MasteringDisplayColorVolume != nullptr) {
-            m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)m_MasteringDisplayColorVolume
-                                                                       contentInfo:(__bridge NSData*)m_ContentLightLevelInfo
-                                                                opticalOutputScale:203.0];
-        }
-        else {
-            m_MetalLayer.EDRMetadata = nullptr;
+        {
+            // Cleared here, not at the end: a change during the rest of this
+            // function must be picked up by the next frame
+            std::lock_guard<std::mutex> lock(m_HdrMetadataLock);
+            m_HdrMetadataChanged = false;
+            if (frame->color_trc == AVCOL_TRC_SMPTE2084 && m_MasteringDisplayColorVolume != nullptr) {
+                m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)m_MasteringDisplayColorVolume
+                                                                           contentInfo:(__bridge NSData*)m_ContentLightLevelInfo
+                                                                    opticalOutputScale:203.0];
+            }
+            else {
+                m_MetalLayer.EDRMetadata = nullptr;
+            }
         }
 
         paramBuffer.bitnessScaleFactor = getBitnessScaleFactor(frame);
@@ -422,7 +427,6 @@ public:
             return false;
         }
 
-        m_HdrMetadataChanged = false;
         return true;
     }
 
@@ -1074,7 +1078,7 @@ public:
             // A/B test in one stream (INK_AB_DRAWABLES=1, fixed refresh only):
             // switch the present queue between 3 and 2 drawables every 30 s so
             // the 10 s "Capture to display" lines compare both in one stream
-            if (!m_VrrEnabled && m_MetalLayer.displaySyncEnabled && qgetenv("INK_AB_DRAWABLES") == "1") {
+            if (!m_VrrEnabled && m_MetalLayer.displaySyncEnabled && m_AbDrawables) {
                 const uint64_t nowUs = LiGetMicroseconds();
                 if (m_AbSwitchUs == 0) {
                     m_AbSwitchUs = nowUs;
@@ -1093,7 +1097,9 @@ public:
             }
 
             // Render to the next drawable right now when CAMetalDisplayLink is not in use
+            const uint64_t waitStartUs = LiGetMicroseconds();
             id<CAMetalDrawable> drawable = [m_MetalLayer nextDrawable];
+            InkAb::noteDrawableWait(LiGetMicroseconds() - waitStartUs);
             if (drawable == nullptr) {
                 return;
             }
@@ -1301,15 +1307,19 @@ public:
             return;
         }
 
-        SDL_AtomicLock(&m_OverlayLock);
-        auto oldTexture = m_OverlayTextures[type];
-        m_OverlayTextures[type] = nullptr;
-        SDL_AtomicUnlock(&m_OverlayLock);
-
-        [oldTexture release];
+        // Swap in the new texture only once it is ready, so no frame in between
+        // is drawn without the overlay
+        auto swapTexture = [this, type](id<MTLTexture> texture) {
+            SDL_AtomicLock(&m_OverlayLock);
+            auto oldTexture = m_OverlayTextures[type];
+            m_OverlayTextures[type] = texture;
+            SDL_AtomicUnlock(&m_OverlayLock);
+            [oldTexture release];
+        };
 
         // If the overlay is disabled, we're done
         if (!overlayEnabled) {
+            swapTexture(nullptr);
             SDL_FreeSurface(newSurface);
             return;
         }
@@ -1336,9 +1346,7 @@ public:
         SDL_FreeSurface(newSurface);
         newSurface = nullptr;
 
-        SDL_AtomicLock(&m_OverlayLock);
-        m_OverlayTextures[type] = newTexture;
-        SDL_AtomicUnlock(&m_OverlayLock);
+        swapTexture(newTexture);
     }}
 
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary**) override
@@ -1602,6 +1610,7 @@ private:
     CAMetalDisplayLink* m_MetalDisplayLink API_AVAILABLE(macos(14.0));
     // Drawables the layer keeps with fixed V-sync (3 is CAMetalLayer's default)
     NSUInteger m_FixedDrawableCount = 3;
+    const bool m_AbDrawables = qgetenv("INK_AB_DRAWABLES") == "1";
     uint64_t m_AbSwitchUs = 0;
     std::thread m_DisplayLinkThread;
     CFRunLoopRef m_DisplayLinkRunLoop;

@@ -3568,15 +3568,17 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                 const uint32_t dec = g.decodedFrames - p.decodedFrames;
                 const uint32_t ren = g.renderedFrames - p.renderedFrames;
                 auto per = [](uint64_t a, uint64_t b, uint32_t n) { return n ? (a - b) / 1000.0 / n : 0.0; };
+                const uint64_t displayWaitUs = InkAb::drawableWaitUs().exchange(0, std::memory_order_relaxed);
                 if (rx != 0) {
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                                "Mac frame path (10 s avg): reassembly %.2f, decode %.2f (queued %.2f), queue %.2f, render submit %.2f ms; "
+                                "Mac frame path (10 s avg): reassembly %.2f, decode %.2f (queued %.2f), queue %.2f, render submit %.2f (display wait %.2f) ms; "
                                 "frames received %u, decoded %u, rendered %u, lost by network %u, dropped by pacing %u",
                                 per(g.totalReassemblyTimeUs, p.totalReassemblyTimeUs, rx),
                                 per(g.totalDecodeTimeUs, p.totalDecodeTimeUs, dec),
                                 per(g.totalDecodeQueueTimeUs, p.totalDecodeQueueTimeUs, dec),
                                 per(g.totalQueuePacingTimeUs, p.totalQueuePacingTimeUs, ren),
                                 per(g.totalRenderingTimeUs, p.totalRenderingTimeUs, ren),
+                                per(displayWaitUs, 0, ren),
                                 rx, dec, ren, g.networkDroppedFrames - p.networkDroppedFrames,
                                 g.pacerDroppedFrames - p.pacerDroppedFrames);
                 }

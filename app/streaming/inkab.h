@@ -10,4 +10,8 @@ namespace InkAb {
 inline std::atomic<unsigned>& drawables() { static std::atomic<unsigned> v{0}; return v; }
 // LiGetMicroseconds() of the last switch
 inline std::atomic<uint64_t>& switchedUs() { static std::atomic<uint64_t> v{0}; return v; }
+
+// Time blocked in Metal's nextDrawable: waiting for the display, not rendering
+inline std::atomic<uint64_t>& drawableWaitUs() { static std::atomic<uint64_t> v{0}; return v; }
+inline void noteDrawableWait(uint64_t us) { drawableWaitUs().fetch_add(us, std::memory_order_relaxed); }
 }

@@ -20,8 +20,8 @@ Item {
     property bool quitAfter : false
     property bool quitting: false
     Keys.onPressed: function(event) {
-        if (dockVrrPending && (event.key === Qt.Key_Escape || event.key === Qt.Key_Back)) {
-            cancelDockPreflight()
+        if ((dockVrrPending || rejoining) && (event.key === Qt.Key_Escape || event.key === Qt.Key_Back)) {
+            cancelWait()
             event.accepted = true
         } else {
             event.accepted = quitting
@@ -33,6 +33,24 @@ Item {
     property string disconnectHint: ""
     property string launchWarningText: ""
     readonly property string warningText: quitting ? "" : launchWarningText
+
+    function cancelWait() {
+        if (dockVrrPending) {
+            cancelDockPreflight()
+            return
+        }
+        // A try that is running ends by itself within seconds; sessionFinished()
+        // then leaves this screen instead of trying again
+        autoResumeCancelled = true
+        stageText = qsTr("Stopping...")
+        if (autoResumeTimer.running) {
+            autoResumeTimer.stop()
+            autoResumeNextSession = null
+            gc()
+            SdlGamepadKeyNavigation.enable()
+            stackView.pop()
+        }
+    }
 
     function cancelDockPreflight() {
         if (!dockVrrPending) return
@@ -120,28 +138,40 @@ Item {
     // !ink auto-resume: a stream that dropped mid-game joins the same game
     // again by itself (up to 3 times in 2 minutes) instead of returning to
     // the app list. Decided here, done once the old session is torn down.
+    // Tries that never reached the host (the network is still coming back, e.g.
+    // between buildings) don't use up those 3: they repeat every 2 s until 2
+    // minutes after the drop, or until Esc/Cancel.
     property bool autoResumePending: false
     property int autoResumeDelayMs: 0
     property int autoResumeCount: 0
     property double autoResumeWindowStart: 0
+    property double autoResumeDroppedAt: 0
+    property bool autoResumeCancelled: false
+    readonly property bool rejoining: autoResumeDroppedAt > 0 && launchUiVisible && !quitting && !autoResumeCancelled
 
     function sessionFinished(portTestResult)
     {
         startSessionTimer.stop()
         launchWarningText = ""
 
-        // A rejoin that could not reach the host yet (the network is still
-        // coming back) is tried again too, within the same 3-in-2-minutes limit
-        const rejoinFailed = autoResumeCount > 0 && session && session.failedBeforeStreaming()
-        if (!quitAfter && !quitting && session &&
-                (session.shouldAutoResume() || (rejoinFailed && session.autoResumeEnabled()))) {
-            const now = Date.now()
-            if (now - autoResumeWindowStart > 120000) {
-                autoResumeWindowStart = now
-                autoResumeCount = 0
+        const now = Date.now()
+        const rejoinFailed = autoResumeDroppedAt > 0 && session && session.failedBeforeStreaming()
+        let rejoin = false
+        if (!quitAfter && !quitting && !autoResumeCancelled && session) {
+            if (rejoinFailed) {
+                rejoin = session.autoResumeEnabled() && now - autoResumeDroppedAt < 120000
+            } else if (session.shouldAutoResume()) {
+                if (now - autoResumeWindowStart > 120000) {
+                    autoResumeWindowStart = now
+                    autoResumeCount = 0
+                }
+                rejoin = autoResumeCount < 3
+                if (rejoin) {
+                    autoResumeCount++
+                    autoResumeDroppedAt = now
+                }
             }
-            if (autoResumeCount < 3) {
-                autoResumeCount++
+            if (rejoin) {
                 autoResumePending = true
                 autoResumeDelayMs = rejoinFailed ? 2000 : 0
                 streamSegueErrorDialog.text = ""
@@ -196,7 +226,8 @@ Item {
                 "session": autoResumeNextSession,
                 "isResume": true,
                 "autoResumeCount": autoResumeCount,
-                "autoResumeWindowStart": autoResumeWindowStart
+                "autoResumeWindowStart": autoResumeWindowStart,
+                "autoResumeDroppedAt": autoResumeDroppedAt
             })
             autoResumeNextSession = null
             stackView.replace(segue, next)
@@ -207,6 +238,16 @@ Item {
     {
         if (autoResumePending) {
             autoResumePending = false
+            if (autoResumeCancelled) {
+                // Cancelled while the old session was still being torn down
+                session = null
+                gc()
+                SdlGamepadKeyNavigation.enable()
+                if (stackView.currentItem === segue) stackView.pop()
+                return
+            }
+            // A controller can press Cancel between tries
+            if (autoResumeDelayMs > 0) SdlGamepadKeyNavigation.enable()
             autoResumeNextSession = session.createResumeSession()
             session = null
             gc()
@@ -226,6 +267,9 @@ Item {
             dockVrrPending = false
         }
         startSessionTimer.stop()
+        // Leaving this screen any other way ends the rejoining too (already fired when a try replaces it)
+        autoResumeTimer.stop()
+        autoResumeCancelled = true
         launchWarningText = ""
 
         // Show the toolbar again when popped off the stack
@@ -360,9 +404,9 @@ Item {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Style.px(36, window)
-        visible: segue.dockVrrPending && segue.spinnerReady
+        visible: (segue.dockVrrPending || segue.rejoining) && segue.spinnerReady
         onVisibleChanged: if (visible) forceActiveFocus()
         text: qsTr("Cancel")
-        onClicked: segue.cancelDockPreflight()
+        onClicked: segue.cancelWait()
     }
 }

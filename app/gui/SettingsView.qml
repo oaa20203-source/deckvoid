@@ -3,7 +3,6 @@ import QtQuick.Controls 2.15
 
 import StreamingPreferences 1.0
 import SystemProperties 1.0
-import AutoUpdateChecker 1.0
 import DeckVoidTheme 1.0
 import "GlassNav.js" as GlassNav
 
@@ -99,7 +98,12 @@ Item {
             "options": function() { return frameRates().map(function(r) { return String(r) }) },
             "values": function() { return frameRates() },
             "get": function() { return P.fps },
-            "set": function(v) { P.fps = v; fitBitrate() }
+            "set": function(v) {
+                // A saved "maximum" would override the rate picked here when a stream starts
+                if (P.fpsPreset === P.MaximumFpsPreset) P.fpsPreset = P.LegacyFpsPreset
+                P.fps = v
+                fitBitrate()
+            }
         }
         var scale = {
             "type": "seg", "label": qsTr("Virtual display scale"), "wide": true,
@@ -150,7 +154,9 @@ Item {
                     seg(qsTr("Display mode"), "windowMode", [qsTr("Full screen"), qsTr("Borderless"), qsTr("Windowed")],
                         [P.WM_FULLSCREEN, P.WM_FULLSCREEN_DESKTOP, P.WM_WINDOWED], true),
                     tog(qsTr("V-Sync"), "enableVsync"), tog(qsTr("VRR"), "enableVrr"),
-                    tog(qsTr("HDR"), "enableHdr"), tog(qsTr("YUV 4:4:4"), "enableYUV444") ] } ] },
+                    tog(qsTr("HDR"), "enableHdr"), { "type": "tog", "label": qsTr("YUV 4:4:4"),
+                      "get": function() { return P.enableYUV444 },
+                      "set": function(v) { P.enableYUV444 = v; fitBitrate() } } ] } ] },
             { "name": "Audio", "title": qsTr("Audio"), "panels": [
                 { "title": qsTr("Output"), "rows": [
                     seg(qsTr("Speaker layout"), "audioConfig", [qsTr("Stereo"), qsTr("5.1 surround"), qsTr("7.1 surround")],
@@ -202,10 +208,7 @@ Item {
                     tog(qsTr("Keep display awake while streaming"), "keepAwake") ] },
                 { "title": qsTr("Notices"), "rows": [
                     tog(qsTr("Connection quality warnings"), "connectionWarnings"), tog(qsTr("Configuration warnings"), "configurationWarnings"),
-                    tog(qsTr("Hide VRR buffer limit warnings"), "hideVrrBufferWarnings"), tog(qsTr("Discord Rich Presence"), "richPresence"),
-                    { "type": "tog", "label": qsTr("Notify me about prerelease builds"),
-                      "get": function() { return AutoUpdateChecker.notifyPrereleases },
-                      "set": function(v) { AutoUpdateChecker.notifyPrereleases = v } } ] } ] },
+                    tog(qsTr("Hide VRR buffer limit warnings"), "hideVrrBufferWarnings"), tog(qsTr("Discord Rich Presence"), "richPresence") ] } ] },
             { "name": "Advanced", "title": qsTr("Advanced"), "panels": [
                 { "title": qsTr("Decoding and network"), "rows": [
                     seg(qsTr("Video decoder"), "videoDecoderSelection", [qsTr("Auto"), qsTr("Software"), qsTr("Hardware")],

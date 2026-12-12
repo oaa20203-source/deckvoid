@@ -164,9 +164,7 @@ Item {
         var verb = appModel.launchVerbForApp(app.idx)
         if (verb === 2) {
             // Another app is running on the PC: ask before quitting it
-            quitAppDialog.next = app
-            quitAppDialog.appName = appModel.getRunningAppName()
-            quitAppDialog.open()
+            quitAppDialog.ask(appModel.getRunningAppName(), app.appid)
             return
         }
         startStream(app, verb === 1, false)
@@ -228,11 +226,8 @@ Item {
         if (!pcReady || !appModel) return
         var name = appModel.getRunningAppName()
         if (!name) return
-        quitAppDialog.next = null
-        quitAppDialog.appName = name
         // Nothing to lose on the desktop
-        if (/^desktop$/i.test(name)) quitAppDialog.accepted()
-        else quitAppDialog.open()
+        quitAppDialog.ask(name, 0, /^desktop$/i.test(name))
     }
     GlassMenu {
         id: tileMenu
@@ -260,14 +255,31 @@ Item {
     NavigableMessageDialog {
         id: quitAppDialog
         property string appName: ""
-        property var next: null
+        // By id: the lists can be rebuilt while the question is on screen
+        property int nextAppId: 0   // started afterwards; 0 for none
+        property string pcUuid: ""
+        function ask(name, next, sure) {
+            appName = name
+            nextAppId = next
+            pcUuid = computerModel.uuidAt(home.pc.idx)
+            if (sure) accepted()
+            else open()
+        }
+        function samePc() { return home.pc && home.appModel && computerModel.uuidAt(home.pc.idx) === pcUuid }
         text: qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: {
+            if (!samePc()) return
             var params = { "appName": appName, "quitRunningAppFn": function() { home.appModel.quitRunningApp() } }
-            if (next) {
-                var app = next
-                params.startNextApp = function() { return home.startStream(app, false, true) }
+            if (nextAppId) {
+                var next = nextAppId
+                params.startNextApp = function() {
+                    for (var i = 0; samePc() && i < apps.count; i++) {
+                        var app = apps.objectAt(i)
+                        if (app && app.appid === next) return home.startStream(app, false, true)
+                    }
+                    return false
+                }
             }
             stackView.push(Qt.createComponent("QuitSegue.qml").createObject(stackView, params))
         }

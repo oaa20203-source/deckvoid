@@ -341,13 +341,16 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
         }
     }
     else {
+        const bool wasDown = (state->buttons & k_ButtonMap[event->button]) != 0;
         state->buttons &= ~k_ButtonMap[event->button];
 
         if (event->button == SDL_CONTROLLER_BUTTON_START) {
-            if (SDL_GetTicks() - state->lastStartDownTime > MOUSE_EMULATION_LONG_PRESS_TIME) {
+            // A press that went to the quick menu has no start time of its own
+            if (wasDown && SDL_GetTicks() - state->lastStartDownTime > MOUSE_EMULATION_LONG_PRESS_TIME) {
                 if (state->mouseEmulationTimer != 0) {
                     SDL_RemoveTimer(state->mouseEmulationTimer);
                     state->mouseEmulationTimer = 0;
+                    releaseEmulatedMouseButtons(state);
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "Mouse emulation deactivated");
@@ -843,6 +846,7 @@ void SdlInputHandler::handleControllerDeviceEvent(SDL_ControllerDeviceEvent* eve
             if (state->mouseEmulationTimer != 0) {
                 Session::get()->notifyMouseEmulationMode(false);
                 SDL_RemoveTimer(state->mouseEmulationTimer);
+                releaseEmulatedMouseButtons(state);
             }
 
             if (state->hapticsAttached) DualSenseHaptics::detach(state->index);
@@ -1427,8 +1431,43 @@ void SdlInputHandler::steamControllerDisconnected(int linkId, int generation)
 void SdlInputHandler::releaseAllGamepads()
 {
     for (int i = 0; i < MAX_GAMEPADS; i++) {
-        if (m_GamepadState[i].controller != nullptr) {
-            LiSendMultiControllerEvent(m_GamepadState[i].index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
+        GamepadState* state = &m_GamepadState[i];
+        if (state->controller != nullptr) {
+            if (state->mouseEmulationTimer != 0) {
+                releaseEmulatedMouseButtons(state);
+            }
+            // Forget them here as well, or the next button event sends them again
+            state->buttons = 0;
+            state->lsX = state->lsY = state->rsX = state->rsY = 0;
+            state->lt = state->rt = 0;
+            LiSendMultiControllerEvent(state->index, m_GamepadMask, 0, 0, 0, 0, 0, 0, 0);
         }
     }
+}
+
+void SdlInputHandler::releaseEmulatedMouseButtons(GamepadState* state)
+{
+    static const struct { int flag; int button; } map[] = {
+        { A_FLAG, BUTTON_LEFT }, { B_FLAG, BUTTON_RIGHT }, { X_FLAG, BUTTON_MIDDLE },
+        { LB_FLAG, BUTTON_X1 }, { RB_FLAG, BUTTON_X2 },
+    };
+    for (const auto& entry : map) {
+        if (state->buttons & entry.flag) {
+            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, entry.button);
+        }
+    }
+}
+
+void SdlInputHandler::stopGyro()
+{
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        GamepadState* state = &m_GamepadState[i];
+        if (state->controller != nullptr && state->gyroSampleKnown) {
+            state->gyroSampleKnown = false;   // nothing for the keep-alive timer to repeat
+            memset(state->lastGyroEventData, 0, sizeof(state->lastGyroEventData));
+            LiSendControllerMotionEvent((uint8_t)state->index, LI_MOTION_TYPE_GYRO, 0, 0, 0);
+        }
+    }
+#endif
 }

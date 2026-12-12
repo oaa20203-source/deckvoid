@@ -139,6 +139,18 @@ public:
     // Tell the host every attached gamepad is released (the quick menu takes the input).
     void releaseAllGamepads();
 
+    // Release the mouse buttons the host still holds
+    void raiseAllMouseButtons();
+
+    // The quick menu takes the input (and gives it back): nothing stays pressed
+    // on the host and the paths that bypass the SDL event loop are held off too
+    void setQuickMenuOpen(bool open);
+
+    void releaseEmulatedMouseButtons(struct GamepadState* state);
+
+    // The host keeps repeating the last rotation, so tell it the controllers are still
+    void stopGyro();
+
     void notifyMouseLeave();
 
     void notifyFocusLost();
@@ -271,6 +283,8 @@ private:
     SDL_TouchFingerEvent m_LastTouchUpEvent;
     SDL_TimerID m_LongPressTimer;
     int m_StreamWidth;
+    uint32_t m_MouseButtonsDown = 0;   // bit = BUTTON_* held on the host
+    float m_RelTouchRemainderX = 0, m_RelTouchRemainderY = 0;
     int m_StreamHeight;
     bool m_AbsoluteMouseMode;
     bool m_AbsoluteTouchMode;

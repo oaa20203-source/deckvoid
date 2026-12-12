@@ -18,7 +18,7 @@
 namespace {
 const char* kAppId = "io.github.oaa20203_source.deckvoid";
 const char* kReleaseApi = "https://api.github.com/repos/oaa20203-source/deckvoid/releases/tags/latest-build";
-const char* kBundleUrl = "https://github.com/oaa20203-source/deckvoid/releases/latest/download/ink-x86_64.flatpak";
+const char* kBundleUrl = "https://github.com/oaa20203-source/deckvoid/releases/download/latest-build/ink-x86_64.flatpak";
 const char* kBundleName = "ink-x86_64.flatpak";
 // A request with no data for this long has stalled
 constexpr int kTransferTimeoutMs = 30 * 1000;
@@ -218,17 +218,14 @@ void InkUpdater::update()
             check();
             return;
         }
-        if (m_ExpectedSha256.isEmpty()) {
-            qWarning() << "Updater: the release lists no SHA-256 for the bundle; installing unverified";
-        }
         install(path);
     });
 }
 
 bool InkUpdater::bundleMatches(const QByteArray& expectedSha256, const QByteArray& actualSha256)
 {
-    // A release that lists no digest cannot be checked; one that does must match
-    return expectedSha256.isEmpty() || expectedSha256 == actualSha256.toLower();
+    // A release that lists no digest cannot be checked, so it is not installed
+    return !expectedSha256.isEmpty() && expectedSha256 == actualSha256.toLower();
 }
 
 void InkUpdater::install(const QString& bundlePath)

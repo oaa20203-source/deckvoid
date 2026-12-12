@@ -1815,6 +1815,12 @@ void PlVkRenderer::waitToRender()
         return;
     }
 
+    // A cancelled frame (window change during this wait) leaves its image held.
+    // Acquiring another would deadlock on libplacebo's swapchain lock: use that one.
+    if (m_HasPendingSwapchainFrame) {
+        return;
+    }
+
     acquirePendingSwapchainFrame("pl_render_image() failed during render wait");
 }
 
@@ -3419,7 +3425,7 @@ void PlVkRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
     }
 
     if (!m_OverlayCompletion) m_OverlayCompletion = std::make_unique<OverlayCompletion>(m_Vulkan);
-    if (!m_OverlayCompletion->wait(m_Overlays[type].stagingOverlay.tex)) return;
+    if (!m_OverlayCompletion->wait(m_Overlays[type].stagingOverlay.tex, m_CommandLock)) return;
 
     // Make this staging overlay visible to the render thread
     SDL_AtomicLock(&m_OverlayLock);

@@ -301,6 +301,7 @@ SdlInputHandler::~SdlInputHandler()
     m_MotionKeepAliveTimer = 0;
 #ifdef __APPLE__
     MacRawMouse::stop();
+    MacRawMouse::setPaused(false);
 #endif
 #if HAVE_STEAM_CONTROLLER_DRIVER
     // Nothing more goes to the host from the driver threads, then the stop sequence (motors
@@ -416,6 +417,7 @@ void SdlInputHandler::notifyFocusLost()
     // Raise all keys that are currently pressed. If we don't do this, certain keys
     // used in shortcuts that cause focus loss (such as Alt+Tab) may get stuck down.
     raiseAllKeys();
+    stopGyro();
 
 #if HAVE_STEAM_CONTROLLER_DRIVER
     // Raw HID gamepad input follows the background gamepad preference like SDL's pads.
@@ -423,6 +425,30 @@ void SdlInputHandler::notifyFocusLost()
         SteamControllerHost::notifyWindowFocus(false, m_BackgroundGamepad);
     }
 #endif
+}
+
+void SdlInputHandler::setQuickMenuOpen(bool open)
+{
+#ifdef __APPLE__
+    MacRawMouse::setPaused(open);
+#endif
+#if HAVE_STEAM_CONTROLLER_DRIVER
+    if (m_SteamHost != nullptr) {
+        if (open) {
+            SteamControllerHost::notifyWindowFocus(false, false);
+        }
+        else {
+            SteamControllerHost::notifyWindowFocus((SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS) != 0,
+                                                   m_BackgroundGamepad);
+        }
+    }
+#endif
+    if (open) {
+        releaseAllGamepads();
+        raiseAllMouseButtons();
+        raiseAllKeys();
+        stopGyro();
+    }
 }
 
 void SdlInputHandler::notifyFocusGained()
@@ -541,6 +567,8 @@ void SdlInputHandler::setCaptureActive(bool active)
 #ifdef __APPLE__
         MacRawMouse::stop();
 #endif
+        // Their release events won't be sent while capture is off
+        raiseAllMouseButtons();
         if (m_FakeMouseCaptureActive) {
             // Display the cursor again
             SDL_ShowCursor(SDL_ENABLE);

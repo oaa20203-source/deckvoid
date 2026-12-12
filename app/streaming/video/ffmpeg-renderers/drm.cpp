@@ -1489,7 +1489,7 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                     (y * m_OverlayCompositionSurface->pitch);
                 auto bpp = m_OverlayCompositionSurface->format->BytesPerPixel;
 
-                if (y < overlayRect->y || y > overlayRect->y + overlayRect->h) {
+                if (y < overlayRect->y || y >= overlayRect->y + overlayRect->h) {
                     // Clear the whole row if the overlay doesn't intersect this row
                     memset(dstPixelRow + (overlayUnionRect.x * bpp),
                            0,
@@ -1513,7 +1513,7 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                     SDL_assert(overlayUnionRect.w >= overlayRect->w);
                     memset(dstPixelRow + ((overlayRect->x + overlayRect->w) * bpp),
                            0,
-                           (overlayUnionRect.w - overlayRect->w) * bpp);
+                           ((overlayUnionRect.x + overlayUnionRect.w) - (overlayRect->x + overlayRect->w)) * bpp);
                 }
             }
         }
@@ -1615,6 +1615,12 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                     struct drm_mode_destroy_dumb destroyBuf = {};
                     destroyBuf.handle = dumbBuffer;
                     drmIoctl(m_DrmFd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroyBuf);
+
+                    if (!m_OverlayCompositionSurface) {
+                        // Composition mode failed too: nothing left to show it with
+                        SDL_FreeSurface(newSurface);
+                        return;
+                    }
                 }
             }
         }

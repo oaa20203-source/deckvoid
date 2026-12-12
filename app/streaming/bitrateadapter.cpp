@@ -220,6 +220,8 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     uint64_t changeRequestedUs = 0; // the last change, until checked for a keyframe
     uint64_t changeAppliedUs = 0;
     int changesWithoutKeyFrame = 0;
+    int unconfirmedKbps = 0;        // safest rate to settle on after an unanswered request
+    uint64_t windowStartUs = LiGetMicroseconds();
     bool modeKnown = false;
     bool hostDeclaredInPlace = false; // from /api/abr/capabilities: skip keyframe detection
 
@@ -273,11 +275,19 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         }
 
         BitratePolicy::Window window;
-        window.received = s_Received.exchange(0);
-        // bytes x 8 / 500 ms = kbit/s
-        window.usedKbps = int(std::min<uint64_t>(s_ReceivedBytes.exchange(0) * 8 / BitratePolicy::kTickMs, 10000000));
-        window.lossEvents = s_LossEvents.exchange(0);
-        window.lostFrames = s_LostFrames.exchange(0);
+        // The requests to the host below take time too (up to seconds on a bad
+        // link), so a window can be longer than a tick: judge it per tick
+        const uint64_t windowEndUs = LiGetMicroseconds();
+        const uint64_t windowMs = std::max<uint64_t>(BitratePolicy::kTickMs, (windowEndUs - windowStartUs) / 1000);
+        windowStartUs = windowEndUs;
+        auto perTick = [windowMs](uint32_t count) {
+            return count == 0 ? 0 : std::max<uint32_t>(1, uint32_t(uint64_t(count) * BitratePolicy::kTickMs / windowMs));
+        };
+        window.received = perTick(s_Received.exchange(0));
+        // bytes x 8 / ms = kbit/s
+        window.usedKbps = int(std::min<uint64_t>(s_ReceivedBytes.exchange(0) * 8 / windowMs, 10000000));
+        window.lossEvents = perTick(s_LossEvents.exchange(0));
+        window.lostFrames = perTick(s_LostFrames.exchange(0));
         window.longestLossEvent = s_LongestLossEvent.exchange(0);
 
         // How far this window's best-case delay sits above the uncongested baseline
@@ -291,7 +301,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         // No video packets at all for this long is an outage; waiting for a
         // recovery frame still receives (dropped) packets, so it is not one
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
-        window.unrecoverableFrames = LiGetAndResetUnrecoverableVideoFrames();
+        window.unrecoverableFrames = perTick(LiGetAndResetUnrecoverableVideoFrames());
 
 #ifdef Q_OS_DARWIN
         // The Mac's radio every 10 s (and at once when it changes), to line
@@ -413,20 +423,26 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         const int previous = state.currentKbps;
         const BitratePolicy::State beforeDecision = state;
         const int topBefore = state.ceilingKbps;
-        const int next = BitratePolicy::decide(state, window);
+        int next = BitratePolicy::decide(state, window);
+        if (next == previous && unconfirmedKbps != 0) {
+            // An earlier request got no answer, so the host may have applied it
+            // or not. Ask for the lower of the two rates so both sides agree.
+            next = unconfirmedKbps;
+        }
+        else if (next == previous) {
+            continue;
+        }
         if (state.ceilingKbps < topBefore && state.loweredCeiling) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: %d kbps failed twice at the top this stream; top lowered to %d kbps",
                         topBefore, state.ceilingKbps);
-        }
-        if (next == previous) {
-            continue;
         }
 
         int applied = next;
         const uint64_t requestUs = LiGetMicroseconds();
         const int status = http.setRuntimeBitrate(next, 2000, &applied);
         LiLogEvent(LI_EVENT_CURRENT_FRAME, "bitrate-request kbps=%d status=%d applied=%d", next, status, applied);
+        unconfirmedKbps = status == 0 ? std::min(next, previous) : 0;
         if (status == 200) {
             retryBackoffTicks = 0;
             state.currentKbps = applied;

@@ -431,7 +431,7 @@ NvHTTP::startApp(QString verb,
                                    (!isGfe ? "&streamFps="+QString::number(streamConfig->fps) : QString())+
                                    apollo.queryString()+
                                    LiGetLaunchUrlQueryParameters(),
-                                   LAUNCH_TIMEOUT_MS);
+                                   verb == "resume" ? RESUME_TIMEOUT_MS : LAUNCH_TIMEOUT_MS);
 
     qInfo() << "Launch response:" << response;
     if (!isGfe) {

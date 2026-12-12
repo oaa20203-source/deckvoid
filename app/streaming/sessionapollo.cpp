@@ -97,8 +97,7 @@ void Session::openQuickMenu()
                       m_Preferences->apolloClipboardSync != ApolloClipboardSync::Off);
     m_QuickMenu.open();
     // Nothing may stay pressed on the host while the menu has the input.
-    m_InputHandler->releaseAllGamepads();
-    m_InputHandler->raiseAllKeys();
+    m_InputHandler->setQuickMenuOpen(true);
     refreshQuickMenuOverlay();
     m_OverlayManager.setOverlayState(Overlay::OverlayQuickMenu, true);
 }
@@ -106,6 +105,7 @@ void Session::openQuickMenu()
 void Session::closeQuickMenu()
 {
     m_QuickMenu.close();
+    m_InputHandler->setQuickMenuOpen(false);
     m_OverlayManager.setOverlayState(Overlay::OverlayQuickMenu, false);
 }
 
@@ -142,6 +142,10 @@ bool Session::handleQuickMenuInput(SDL_Event& event)
         // Releases still go through so the host and local key state stay consistent.
         return false;
     case SDL_CONTROLLERBUTTONUP:
+    case SDL_FINGERUP:
+#if SDL_VERSION_ATLEAST(2, 0, 14)
+    case SDL_CONTROLLERTOUCHPADUP:
+#endif
         return false;
     case SDL_TEXTINPUT:
     case SDL_MOUSEBUTTONDOWN:
@@ -152,12 +156,10 @@ bool Session::handleQuickMenuInput(SDL_Event& event)
 #if SDL_VERSION_ATLEAST(2, 0, 14)
     case SDL_CONTROLLERSENSORUPDATE:
     case SDL_CONTROLLERTOUCHPADDOWN:
-    case SDL_CONTROLLERTOUCHPADUP:
     case SDL_CONTROLLERTOUCHPADMOTION:
 #endif
     case SDL_FINGERDOWN:
     case SDL_FINGERMOTION:
-    case SDL_FINGERUP:
         return true;
     default:
         return false;

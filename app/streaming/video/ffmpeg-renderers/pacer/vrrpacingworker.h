@@ -280,6 +280,7 @@ private:
     // accumulate an unbounded latency backlog. Fixed per session (the timing
     // profile's playoutQueueFrames) before any producer runs.
     size_t m_QueueCapacity = VrrMaximumQueuedFrames;
+    bool m_KeepNewestOnly = false; // buffered fixed refresh: no backlog behind the display
     std::deque<QueuedFrame> m_FrameQueue;
     std::atomic_size_t m_FrameQueueDepth { 0 };
     PacedFrame m_DeferredFrame;

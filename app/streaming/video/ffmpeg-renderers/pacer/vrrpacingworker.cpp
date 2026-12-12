@@ -145,6 +145,8 @@ VrrPacingWorker::VrrPacingWorker(IVrrFramePresenter* presenter,
     // its environment, so read the current process value just like the path.
     m_DeepTraceEnabled = qEnvironmentVariable("MOONLIGHT_VRR_DEEP_TRACE").startsWith(QLatin1Char('1'));
     m_QueueCapacity = m_TimingController->queuedFrameCapacity();
+    m_KeepNewestOnly = m_Config.fixedRefresh && !m_NativeScheduledPresentation &&
+        presenter && presenter->keepsNewestQueuedFrame();
 
     VrrTargetWaiterHooks hooks;
     hooks.nowUs = []() {
@@ -362,7 +364,11 @@ void VrrPacingWorker::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info)
         m_Suspended.store(false);
     }
 
-    m_PendingWindowStateFlags.fetch_or(flags);
+    {
+        // Under the queue lock, or dequeueFrame() can check and then miss the wake
+        QMutexLocker lock(&m_FrameQueueLock);
+        m_PendingWindowStateFlags.fetch_or(flags);
+    }
     if (m_Presenter) m_Presenter->interruptFrameWait(false);
     m_FrameQueueNotEmpty.wakeAll();
 }
@@ -1264,6 +1270,10 @@ bool VrrPacingWorker::dequeueFrame(QueuedFrame& frame,
                 m_FrameQueue[0].trace.arrivalUs, nowUs,
                 m_TimingController->sourcePeriodUs(),
                 protectedDelayUs)) {
+        expiredFrames.push_back(std::move(m_FrameQueue.front()));
+        m_FrameQueue.pop_front();
+    }
+    while (m_KeepNewestOnly && m_FrameQueue.size() > 1) {
         expiredFrames.push_back(std::move(m_FrameQueue.front()));
         m_FrameQueue.pop_front();
     }

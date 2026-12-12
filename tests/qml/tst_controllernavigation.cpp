@@ -1,4 +1,5 @@
 #include "gui/sdlgamepadkeynavigation.h"
+#include "gui/inputmode.h"
 #include "consolefixtures.h"
 #include "gui/recentappsmodel.h"
 #include "settings/mappingmanager.h"
@@ -144,6 +145,8 @@ private slots:
             });
         qmlRegisterSingletonType<SdlGamepadKeyNavigation>("SdlGamepadKeyNavigation", 1, 0, "SdlGamepadKeyNavigation",
             [this](QQmlEngine*, QJSEngine*) -> QObject* { QQmlEngine::setObjectOwnership(navigation.get(), QQmlEngine::CppOwnership); return navigation.get(); });
+        qmlRegisterSingletonInstance("InputMode", 1, 0, "InputMode", InputMode::instance());
+        qmlRegisterSingletonType(QUrl(QStringLiteral("qrc:/gui/Theme.qml")), "DeckVoidTheme", 1, 0, "Theme");
         navigation->enable();
 #if SDL_VERSION_ATLEAST(2, 0, 14)
         // Keep virtual devices alive across the navigation bridge's normal

@@ -17,6 +17,7 @@ constexpr float kMouseSpeedDivisor = 1.25f;
 constexpr Uint32 kForwardingWindowMs = 250;
 
 std::atomic<bool> s_Active{false};
+std::atomic<bool> s_Paused{false};
 std::atomic<Uint32> s_LastMotionMs{0};
 std::atomic<bool> s_HasMotion{false};
 dispatch_queue_t s_Queue = nullptr;
@@ -30,7 +31,7 @@ void attachMouse(GCMouse* mouse) API_AVAILABLE(macos(11.0))
 {
     mouse.handlerQueue = s_Queue;
     mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput*, float deltaX, float deltaY) {
-        if (!s_Active.load(std::memory_order_relaxed)) {
+        if (!s_Active.load(std::memory_order_relaxed) || s_Paused.load(std::memory_order_relaxed)) {
             return;
         }
 
@@ -116,6 +117,11 @@ void stop()
 
         s_HasMotion.store(false);
     }
+}
+
+void setPaused(bool paused)
+{
+    s_Paused.store(paused, std::memory_order_relaxed);
 }
 
 bool isForwarding()

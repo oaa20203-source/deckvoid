@@ -1,6 +1,7 @@
 #include "boxartmanager.h"
 #include "../path.h"
 
+#include <QCryptographicHash>
 #include <QFile>
 #include <QImage>
 #include <QRunnable>
@@ -21,7 +22,7 @@ BoxArtManager::BoxArtManager(QObject *parent) :
 }
 
 QString
-BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
+BoxArtManager::getFilePathForBoxArt(NvComputer* computer, const NvApp& app)
 {
     QDir dir = m_BoxArtDir;
 
@@ -34,7 +35,12 @@ BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
     dir.cd(computer->uuid);
 
     // Try to open the cached file
-    return dir.filePath(QString::number(appId) + ".png");
+    // The host's art version is part of the name, so changed art is fetched again
+    QString name = QString::number(app.id);
+    if (!app.artVersion.isEmpty()) {
+        name += "-" + QString::fromLatin1(QCryptographicHash::hash(app.artVersion.toUtf8(), QCryptographicHash::Sha256).toHex().left(16));
+    }
+    return dir.filePath(name + ".png");
 }
 
 class NetworkBoxArtLoadTask : public QObject, public QRunnable
@@ -57,10 +63,10 @@ signals:
 private:
     void run()
     {
-        QUrl image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
+        QUrl image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App);
         if (image.isEmpty()) {
             // Give it another shot if it fails once
-            image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
+            image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App);
         }
         emit boxArtFetchCompleted(m_Computer, m_App, image);
     }
@@ -73,7 +79,7 @@ private:
 QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
 {
     // Try to open the cached file if it exists and contains data
-    QFile cacheFile(getFilePathForBoxArt(computer, app.id));
+    QFile cacheFile(getFilePathForBoxArt(computer, app));
     if (cacheFile.exists() && cacheFile.size() > 0) {
         return QUrl::fromLocalFile(cacheFile.fileName());
     }
@@ -105,14 +111,14 @@ void BoxArtManager::handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QU
     }
 }
 
-QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
+QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, const NvApp& app)
 {
     NvHTTP http(computer);
 
-    QString cachePath = getFilePathForBoxArt(computer, appId);
+    QString cachePath = getFilePathForBoxArt(computer, app);
     QImage image;
     try {
-        image = http.getBoxArt(appId);
+        image = http.getBoxArt(app.id);
     } catch (...) {}
 
     // Cache the box art on disk if it loaded

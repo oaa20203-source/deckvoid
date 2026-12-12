@@ -107,6 +107,9 @@ ApplicationWindow {
                 showSettings()
                 if (parts.length > 1) stackView.currentItem.category = parts[1]
             }
+            else if (parts[0] === "classic") {
+                showClassicSettings()
+            }
             else if (parts[0] === "pair" && stackView.currentItem.openPairPreview) {
                 stackView.currentItem.openPairPreview()
             }
@@ -274,7 +277,7 @@ ApplicationWindow {
         }
 
         // Poll for gamepad input only when the window is in focus
-        SdlGamepadKeyNavigation.notifyWindowFocus(visible && active)
+        SdlGamepadKeyNavigation.notifyWindowFocus(visible && active, visible)
     }
 
     onActiveChanged: {
@@ -299,7 +302,7 @@ ApplicationWindow {
         }
 
         // Poll for gamepad input only when the window is in focus
-        SdlGamepadKeyNavigation.notifyWindowFocus(visible && active)
+        SdlGamepadKeyNavigation.notifyWindowFocus(visible && active, visible)
     }
 
     function navigateTo(url, objectType)
@@ -535,6 +538,26 @@ ApplicationWindow {
             // StreamSegue assumes its dialog will be re-created each time we
             // start streaming, so fake it by wiping out the text each time.
             text = ""
+            title = ""
+            helpText = ""
+            imageSrc = "qrc:/res/baseline-error_outline-24px.svg"
+        }
+    }
+
+    // AddPcView closes at once, so a PC that can't be reached is reported here
+    Connections {
+        target: ComputerManager
+        enabled: isGuiLaunch
+        function onComputerAddCompleted(success, detectedPortBlocking) {
+            if (success) return
+            streamSegueErrorDialog.text = qsTr("Unable to connect to the specified PC.")
+            if (detectedPortBlocking) {
+                streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
+            }
+            else {
+                streamSegueErrorDialog.helpText = qsTr("Click the Help button for possible solutions.")
+            }
+            streamSegueErrorDialog.open()
         }
     }
 

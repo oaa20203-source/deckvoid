@@ -43,6 +43,7 @@ extern "C" uint64_t LiGetMicroseconds(void)
 }
 
 extern "C" bool LiGetHdrMetadata(PSS_HDR_METADATA) { return false; }
+extern "C" int LiSendCapturePhaseOffset(uint32_t) { return 0; }
 
 namespace {
 void serviceDisplay()

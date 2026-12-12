@@ -72,6 +72,13 @@ public:
         m_Done.wakeOne();
     }
 
+#ifdef Q_OS_DARWIN
+    // Metal's nextDrawable blocks until the display frees a picture, and the
+    // buffered path has no display times to plan a catch-up from: frames that
+    // piled up meanwhile would stay behind, one refresh of delay each.
+    bool keepsNewestQueuedFrame() const override { return m_Synchronized; }
+#endif
+
     void finishOnWorkerThread() override {
         if (!m_MainThread) m_Renderer.cleanupRenderContext();
     }

@@ -91,7 +91,8 @@ namespace {
 // delayed the next failure)
 void noteCutAfterReturn(BitratePolicy::State& s)
 {
-    if (s.currentKbps >= s.ceilingKbps * 97 / 100) {
+    // A cut while boosted above the user's bitrate says nothing about that bitrate
+    if (s.currentKbps >= s.ceilingKbps * 97 / 100 && s.currentKbps <= s.ceilingKbps) {
         if (s.topFailuresToLower > 0 && ++s.topFailures >= s.topFailuresToLower) {
             const int lowered = std::max(s.floorKbps, BitratePolicy::roundKbps(s.ceilingKbps * kTopLowerShare));
             if (lowered < s.ceilingKbps) {

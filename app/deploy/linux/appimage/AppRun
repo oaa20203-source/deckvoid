@@ -1,3 +1,5 @@
 #!/bin/sh
 appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Look for VAAPI drivers in the usual distro folders too (vaapi.cpp)
+export VAAPI_USE_FALLBACK_PATHS=1
 exec "$appdir/usr/bin/moonlight" "$@"

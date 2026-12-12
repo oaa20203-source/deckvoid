@@ -189,7 +189,7 @@ void Session::noteVideoFrame()
 
 bool Session::shouldAutoResume() const
 {
-    if (qgetenv("INK_AUTO_RESUME") == "0" || !m_UnexpectedTermination || m_StreamStartedMs == 0) {
+    if (qgetenv("INK_AUTO_RESUME") == "0" || !m_UnexpectedTermination || m_EndedByUser || m_StreamStartedMs == 0) {
         return false;
     }
     switch (m_TerminationError) {
@@ -1794,7 +1794,8 @@ private:
         SDL_assert(m_Session->m_VideoDecoder == nullptr);
 
         // Last clipboard pull while the host still sees our stream (it answers 403 after).
-        if (m_Session->m_ClipboardSync.shouldPullOnDisconnect()) {
+        // Not after a drop: the host can't answer, and waiting delays the rejoin by 1 s.
+        if (!m_Session->m_UnexpectedTermination && m_Session->m_ClipboardSync.shouldPullOnDisconnect()) {
             try {
                 NvHTTP http(m_Session->m_Computer);
                 const QString hostText = http.getClipboard(NvHTTP::CLIPBOARD_DISCONNECT_TIMEOUT_MS);
@@ -2237,8 +2238,10 @@ bool Session::startConnectionAsync()
             NvHTTP http(m_Computer);
             currentGameId = http.getCurrentGame(http.getServerInfo(NvHTTP::NvLogLevel::NVLL_ERROR, true));
         } catch (const std::exception&) {
-            // Host not reachable yet: try /resume only; a failure is retried
-            currentGameId = m_App.id;
+            // Host not reachable yet. Don't wait on /resume over a dead link:
+            // StreamSegue tries again in 2 s.
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Auto-resume: host not reachable yet");
+            return false;
         }
         if (currentGameId != m_App.id) {
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Auto-resume: not rejoining, \"%s\" is no longer running on the host (running: %d)",
@@ -3285,6 +3288,10 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    // The connection can still report an error while we shut down; that must not
+    // turn a stream the user quit into a dropped one that rejoins
+    m_EndedByUser = !m_UnexpectedTermination;
+
     m_OverlayManager.setStatusMessage(Overlay::StatusSource::HostLaunch, "");
     m_HostLaunchWarning.clear();
     // Switch back to synchronous logging mode

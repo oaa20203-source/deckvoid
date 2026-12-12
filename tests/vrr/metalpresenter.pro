@@ -13,6 +13,7 @@ SOURCES += \
     $$PWD/../../app/streaming/video/ffmpeg-renderers/vt_base.mm \
     $$PWD/../../app/streaming/video/ffmpeg-renderers/macdisplaytiming.mm \
     $$PWD/../../app/streaming/streamutils.cpp \
+    $$PWD/../../app/streaming/capturephase.cpp \
     $$PWD/../../app/streaming/video/ffmpeg-renderers/pacer/vrrpacingworker.cpp \
     $$PWD/../../app/streaming/video/ffmpeg-renderers/pacer/vrrpacingtrace.cpp \
     $$PWD/../../app/streaming/video/ffmpeg-renderers/pacer/vrr/vrrtimingcontroller.cpp \
@@ -28,7 +29,7 @@ INCLUDEPATH += \
 !disable-prebuilts {
     INCLUDEPATH += $$PWD/../../libs/mac/include \
                    $$PWD/../../libs/mac/include/SDL2
-    LIBS += -L$$PWD/../../libs/mac/lib -lavutil.60 -lSDL2
+    LIBS += -L$$PWD/../../libs/mac/lib -lavutil.61 -lSDL2
 } else {
     CONFIG += link_pkgconfig
     PKGCONFIG += libavutil sdl2 SDL2_ttf opus

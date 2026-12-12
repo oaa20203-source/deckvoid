@@ -675,10 +675,9 @@ void DXVA2Renderer::notifyOverlayUpdated(Overlay::OverlayType type)
         renderRect.y = 0;
     }
     else {
-        // Quick menu: top left (Windows renderers are not part of DeckVoid builds)
-        // Top left
-        renderRect.x = 0;
-        renderRect.y = 0;
+        // Quick menu: centred, like the other renderers
+        renderRect.x = (m_DisplayWidth - newSurface->w) / 2;
+        renderRect.y = (m_DisplayHeight - newSurface->h) / 2;
     }
 
     renderRect.w = newSurface->w;

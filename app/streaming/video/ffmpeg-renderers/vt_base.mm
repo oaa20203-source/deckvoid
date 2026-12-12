@@ -116,6 +116,8 @@ bool VTBaseRenderer::checkDecoderCapabilities(id<MTLDevice> device, PDECODER_PAR
 }
 
 void VTBaseRenderer::setHdrMode(bool enabled) {
+    std::lock_guard<std::mutex> lock(m_HdrMetadataLock);
+
     // Free existing HDR metadata
     if (m_MasteringDisplayColorVolume != nullptr) {
         CFRelease(m_MasteringDisplayColorVolume);

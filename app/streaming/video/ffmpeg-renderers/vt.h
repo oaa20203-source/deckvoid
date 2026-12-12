@@ -2,6 +2,8 @@
 
 #include "renderer.h"
 
+#include <mutex>
+
 #ifdef __OBJC__
 #import <Metal/Metal.h>
 class VTBaseRenderer : public IFFmpegRenderer {
@@ -14,6 +16,8 @@ public:
 protected:
     bool isAppleSilicon();
 
+    // setHdrMode() runs on the control thread while the renderer reads these
+    std::mutex m_HdrMetadataLock;
     bool m_HdrMetadataChanged; // Manual reset
     CFDataRef m_MasteringDisplayColorVolume;
     CFDataRef m_ContentLightLevelInfo;

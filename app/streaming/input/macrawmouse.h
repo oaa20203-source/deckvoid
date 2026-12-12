@@ -19,4 +19,7 @@ void stop();
 // events for the same movement must be ignored.
 bool isForwarding();
 
+// Drop motion while the quick menu has the input.
+void setPaused(bool paused);
+
 }
