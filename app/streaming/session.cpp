@@ -7,6 +7,8 @@
 #include <QFile>
 #include <QScreen>
 #include <QTimer>
+#include <QDateTime>
+#include <atomic>
 #include "gr10recovery.h"
 #ifdef MOONLIGHT_FLATPAK_BUILD
 #include <QProcess>
@@ -15,6 +17,7 @@
 #include <QSysInfo>
 #include <QDir>
 #include "session.h"
+#include "capturephase.h"
 #include "backend/apollo/apollolaunchverb.h"
 #include "backend/apollo/apollolaunchoptions.h"
 #include "backend/apollo/apollopermissions.h"
@@ -175,6 +178,15 @@ void Session::clStageFailed(int stage, int errorCode)
     emit s_ActiveSession->stageFailed(QString::fromLocal8Bit(LiGetStageName(stage)), errorCode, QString(failingPorts));
 }
 
+namespace {
+std::atomic<int64_t> s_LastVideoWallMs{0};
+}
+
+void Session::noteVideoFrame()
+{
+    s_LastVideoWallMs.store(QDateTime::currentMSecsSinceEpoch(), std::memory_order_relaxed);
+}
+
 bool Session::shouldAutoResume() const
 {
     if (qgetenv("INK_AUTO_RESUME") == "0" || !m_UnexpectedTermination || m_StreamStartedMs == 0) {
@@ -190,6 +202,16 @@ bool Session::shouldAutoResume() const
     default:
         break;
     }
+    // No rejoin after the Mac slept or video had been gone for a while (the
+    // player left): 22:37 -> 22:46 on 2026-12-11 rejoined after 8 min asleep
+    const int64_t lastVideo = s_LastVideoWallMs.load(std::memory_order_relaxed);
+    const int64_t silentMs = lastVideo ? QDateTime::currentMSecsSinceEpoch() - lastVideo : 0;
+    if (silentMs > 20000) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Auto-resume: not rejoining, no video for %lld s before the drop (Mac asleep or stream left idle)",
+                    (long long)(silentMs / 1000));
+        return false;
+    }
     // Only a stream that was really playing (10 s), so a bad start doesn't loop
     const uint64_t endMs = m_StreamEndedMs ? m_StreamEndedMs : SDL_GetTicks64();
     return endMs > m_StreamStartedMs + 10000;
@@ -201,6 +223,7 @@ Session* Session::createResumeSession()
                 qPrintable(m_App.name), m_TerminationError);
     // Same construction as AppModel::createSessionForApp (per-host/app video settings)
     auto session = new Session(m_Computer, m_App);
+    session->m_IsAutoRejoin = true;
     session->setApolloVirtualDisplay(m_ApolloVirtualDisplay);
     auto* preferences = StreamingPreferences::get();
     connect(session, &Session::connectionStarted, preferences,
@@ -2199,6 +2222,7 @@ public:
 bool Session::startConnectionAsync()
 {
     m_HostLaunchWarning.clear();
+    InkCapturePhase::newStream();
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
     // Apollo hosts may run Remote Input, which a new launch replaces on the host.
@@ -2206,7 +2230,24 @@ bool Session::startConnectionAsync()
     // /resume answers 503 (host R18 item 7). Ask the host before choosing.
     int currentGameId = m_Computer->currentGameId;
     QString currentGameUuid = m_Computer->apollo.currentGameUuid;
-    if (currentGameId != 0) {
+    if (m_IsAutoRejoin) {
+        // Always a fresh answer from the host; our cached state can predate the launch
+        currentGameUuid.clear();
+        try {
+            NvHTTP http(m_Computer);
+            currentGameId = http.getCurrentGame(http.getServerInfo(NvHTTP::NvLogLevel::NVLL_ERROR, true));
+        } catch (const std::exception&) {
+            // Host not reachable yet: try /resume only; a failure is retried
+            currentGameId = m_App.id;
+        }
+        if (currentGameId != m_App.id) {
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Auto-resume: not rejoining, \"%s\" is no longer running on the host (running: %d)",
+                        qPrintable(m_App.name), currentGameId);
+            m_RejoinDeclined = true;
+            return false;
+        }
+    }
+    else if (currentGameId != 0) {
         try {
             NvHTTP http(m_Computer);
             const int hostGameId = http.getCurrentGame(http.getServerInfo(NvHTTP::NvLogLevel::NVLL_ERROR, true));
@@ -2288,6 +2329,11 @@ bool Session::startConnectionAsync()
                     emit displayLaunchNotice(QString::fromUtf8(e.getStatusMessage()));
                     return false;
                 case ApolloLaunchReply::Kind::RetryAsLaunch:
+                    if (m_IsAutoRejoin) {
+                        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Auto-resume: not rejoining, the app exited on the host");
+                        m_RejoinDeclined = true;
+                        return false;
+                    }
                     // The app exited after our last poll; start it fresh, once.
                     resume = false;
                     continue;
@@ -2480,6 +2526,7 @@ bool Session::startConnectionAsync()
     }
     StreamGapLog::logClockAnchor();
     m_StreamStartedMs = SDL_GetTicks64();
+    noteVideoFrame();
     emit connectionStarted();
     return true;
 }

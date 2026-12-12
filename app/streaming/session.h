@@ -136,10 +136,14 @@ public:
     Q_INVOKABLE bool shouldAutoResume() const;
     // A new session for the same host and game, for auto-resume
     Q_INVOKABLE Session* createResumeSession();
+    // Called for every decoded frame. Keeps its wall-clock time, which (unlike SDL
+    // ticks) runs on while the Mac sleeps: a long gap at termination means the
+    // Mac slept or the player left, so no automatic rejoin.
+    static void noteVideoFrame();
     // True when the session ended before any video started (a rejoin that
     // could not reach the host yet): the GUI retries a rejoin after a pause
     Q_INVOKABLE bool autoResumeEnabled() const { return qgetenv("INK_AUTO_RESUME") != "0"; }
-    Q_INVOKABLE bool failedBeforeStreaming() const { return m_UnexpectedTermination && m_StreamStartedMs == 0; }
+    Q_INVOKABLE bool failedBeforeStreaming() const { return m_UnexpectedTermination && !m_RejoinDeclined && m_StreamStartedMs == 0; }
     Q_PROPERTY(QStringList launchWarnings MEMBER m_LaunchWarnings NOTIFY launchWarningsChanged);
 
     static
@@ -359,6 +363,10 @@ private:
     bool m_UnexpectedTermination;
     int m_TerminationError = 0;
     uint64_t m_StreamStartedMs = 0;
+    // An automatic rejoin may only /resume: it must never start an app the
+    // player closed (F1 25 relaunched itself this way on 2026-12-12)
+    bool m_IsAutoRejoin = false;
+    bool m_RejoinDeclined = false;
     uint64_t m_StreamEndedMs = 0;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;

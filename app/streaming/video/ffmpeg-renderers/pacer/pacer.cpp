@@ -3,6 +3,7 @@
 #include "utils.h"
 #include "vrrpacingworker.h"
 #include "streaming/streamutils.h"
+#include "streaming/capturephase.h"
 
 // A renderer with a single renderFrame operation borrows the worker's active
 // frame until the native call returns. Main-thread renderers have one pending
@@ -142,6 +143,7 @@ void Pacer::shutdown()
 {
     if (auto capture = m_Telemetry.captureHistory().lock()) capture->close();
     m_Worker.reset();
+    InkCapturePhase::stop();
     m_BufferedPresenter.reset();
 }
 
@@ -209,6 +211,7 @@ bool Pacer::initialize(SDL_Window* window, int streamFps, bool vsync, bool nativ
         config.calibrationPath = Path::getCacheFileInfo("vrr13-calibration.json").absoluteFilePath().toStdString();
     }
     m_Worker = std::make_unique<VrrPacingWorker>(presenter, config, &m_Telemetry);
+    InkCapturePhase::start(config.displayRefreshHz, !vrrDisplay && vsync);
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Adaptive buffer: %d FPS, %d Hz, %s presenter, V-Sync %s, %s, Frame Pacing %s",
                 streamFps, config.displayRefreshHz, m_NativePresentation ? "native" : "buffered",
                 vsync ? "on" : "off",

@@ -41,6 +41,7 @@ extern "C" {
 #include <QtGlobal>
 
 #include <math.h>
+#include "streaming/capturephase.h"
 
 struct CscParams
 {
@@ -721,6 +722,7 @@ public:
             [drawable addPresentedHandler:^(id<MTLDrawable> presentedDrawable) {
                 const auto timestamp = metalPresentedTime(presentedDrawable);
                 if (!timestamp.timeUs) return;
+                InkCapturePhase::noteVblank(timestamp.timeUs);
                 VrrPresentFeedback display;
                 display.nativeBackendValid = true;
                 display.nativeBackend = VrrNativePresentationBackend::Metal;

@@ -1,4 +1,5 @@
 #include "bitrateadapter.h"
+#include "capturephase.h"
 
 #include "backend/nvhttp.h"
 #include "backend/nvcomputer.h"
@@ -224,8 +225,8 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
 
     // omar_apollo hosts say up front whether a change costs a keyframe (host item 17)
     {
-        bool wireBudget = false, inPlace = false, runningTotals = false, gamepadLatest = false;
-        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals, &gamepadLatest)) {
+        bool wireBudget = false, inPlace = false, runningTotals = false, gamepadLatest = false, capturePhase = false;
+        if (http.getAbrCapabilities(2000, &wireBudget, &inPlace, &runningTotals, &gamepadLatest, &capturePhase)) {
             hostHasAbrStatus = true;
             // Mouse as running totals, unsequenced (agreed with the host);
             // Off unless INK_RUNNING_TOTALS=1 (since 2026-12-11: the mouse as
@@ -239,6 +240,9 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host input_gamepad_latest: %s%s",
                         gamepadLatest ? "yes" : "no", (gamepadLatest && gamepadOff) ? " (off by INK_GAMEPAD_LATEST=0)" : "");
             LiSetInputGamepadLatest(gamepadLatest && !gamepadOff);
+            // Capture phase offset (control 0x5514), agreed with the host 2026-12-11
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Host capture_phase_offset: %s", capturePhase ? "yes" : "no");
+            InkCapturePhase::setHostSupported(capturePhase);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Adaptive bitrate: host capabilities: wire_budget=%d in_place=%d", wireBudget, inPlace);
             if (inPlace) {

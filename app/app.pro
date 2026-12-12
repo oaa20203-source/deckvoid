@@ -223,6 +223,7 @@ SOURCES += \
     streaming/session.cpp \
     streaming/sessionapollo.cpp \
     streaming/bitrateadapter.cpp \
+    streaming/capturephase.cpp \
     streaming/bitratepolicy.cpp \
     streaming/gpuperformancehold.cpp \
     streaming/gamescopecomposition.cpp \
@@ -250,6 +251,7 @@ HEADERS += \
     settings/deviceprofile.h \
     streaming/rtpspread.h \
     streaming/bitrateadapter.h \
+    streaming/capturephase.h \
     streaming/streamgaplog.h \
     streaming/bitratepolicy.h \
     streaming/video/videothreadpriority.h \

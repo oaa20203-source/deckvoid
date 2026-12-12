@@ -71,6 +71,7 @@ extern "C" {
 #ifdef HAVE_PYROWAVE
 #include "pyrowave/pyrowavedecoder.h"
 #endif
+#include "streaming/capturephase.h"
 
 // This is gross but it allows us to use sizeof()
 #include "ffmpeg_videosamples.cpp"
@@ -2955,6 +2956,8 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // timing. Capture it immediately when FFmpeg exposes the
                     // decoded frame, before any metadata or handoff work.
                     const uint64_t decoderOutputUs = receiveEndUs;
+                    InkCapturePhase::noteFrameReady(decoderOutputUs);
+                    Session::noteVideoFrame();
                     SDL_assert(m_FrameInfoQueue.size() == m_FramesIn - m_FramesOut);
                     m_FramesOut++;
 
