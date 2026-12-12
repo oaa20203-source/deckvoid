@@ -169,13 +169,19 @@ Item {
             quitAppDialog.open()
             return
         }
+        startStream(app, verb === 1, false)
+    }
+    // `replacing`: takes the place of the screen on top (QuitSegue) instead of covering it
+    function startStream(app, isResume, replacing) {
+        var session = appModel ? appModel.createSessionForApp(app.idx, -2) : null
+        if (!session) return false
         remember(app.appid)
         var segue = Qt.createComponent("StreamSegue.qml").createObject(stackView, {
-            "appName": app.name,
-            "session": appModel.createSessionForApp(app.idx, -2),
-            "isResume": verb === 1
+            "appName": app.name, "session": session, "isResume": isResume
         })
-        stackView.push(segue)
+        if (replacing) stackView.replace(segue)
+        else stackView.push(segue)
+        return true
     }
 
     function startPairing() {
@@ -212,6 +218,45 @@ Item {
                         heroButton.visible ? heroHit : (appRow.count > 0 ? appRow.itemAtIndex(0) : allSettingsHit))
     }
 
+    // Right click on a tile. End session quits what the PC is running; leaving a stream
+    // without it keeps the app open on the PC, to be resumed.
+    function openTileMenu(item, app, byKeys) {
+        tileMenu.app = app
+        tileMenu.openFrom(item, byKeys)
+    }
+    function endSession() {
+        if (!pcReady || !appModel) return
+        var name = appModel.getRunningAppName()
+        if (!name) return
+        quitAppDialog.next = null
+        quitAppDialog.appName = name
+        // Nothing to lose on the desktop
+        if (/^desktop$/i.test(name)) quitAppDialog.accepted()
+        else quitAppDialog.open()
+    }
+    GlassMenu {
+        id: tileMenu
+        property var app: null   // null on the PC's tile
+        property bool preview: false
+        cq: home.cq
+        GlassMenuItem {
+            text: tileMenu.app && tileMenu.app.running || tileMenu.preview ? qsTr("Resume session") : qsTr("Start session")
+            visible: tileMenu.app !== null
+            onTriggered: home.launch(tileMenu.app)
+        }
+        GlassMenuItem {
+            text: qsTr("End session")
+            visible: tileMenu.preview || (tileMenu.app ? tileMenu.app.running : home.pcReady && home.hasPc && home.pc.runningApp !== "")
+            onTriggered: home.endSession()
+        }
+    }
+    // Developer aid (DECKVOID_START_VIEW=menu)
+    function openMenuPreview() {
+        tileMenu.preview = true
+        if (appRow.count > 0) openTileMenu(appRow.itemAtIndex(0), tiles[0].app, true)
+        else openTileMenu(hero, null, true)
+    }
+
     NavigableMessageDialog {
         id: quitAppDialog
         property string appName: ""
@@ -219,14 +264,12 @@ Item {
         text: qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
         onAccepted: {
-            var app = next
-            home.remember(app.appid)
-            stackView.push(Qt.createComponent("QuitSegue.qml").createObject(stackView, {
-                "appName": appName,
-                "quitRunningAppFn": function() { home.appModel.quitRunningApp() },
-                "nextAppName": app.name,
-                "nextSession": home.appModel.createSessionForApp(app.idx, -2)
-            }))
+            var params = { "appName": appName, "quitRunningAppFn": function() { home.appModel.quitRunningApp() } }
+            if (next) {
+                var app = next
+                params.startNextApp = function() { return home.startStream(app, false, true) }
+            }
+            stackView.push(Qt.createComponent("QuitSegue.qml").createObject(stackView, params))
         }
     }
 
@@ -413,6 +456,14 @@ Item {
             variant: 0
             off: home.pcOff
 
+            // The whole tile answers a right click while something runs on the PC
+            MouseArea {
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                enabled: home.pcReady && home.pc.runningApp !== ""
+                onClicked: home.openTileMenu(hero, null, false)
+            }
+
             Column {
                 x: 2.2 * home.cq
                 anchors.bottom: parent.bottom
@@ -450,7 +501,12 @@ Item {
                         font.family: Theme.sansFont
                         font.pixelSize: 1.8 * home.cq
                     }
-                    GlassHit { id: heroHit; hoverEnabled: true; onActivated: home.primary() }
+                    GlassHit {
+                        id: heroHit; hoverEnabled: true
+                        onActivated: home.primary()
+                        hasMenu: home.pcReady && home.pc.runningApp !== ""
+                        onMenuRequested: function(byKeys) { home.openTileMenu(heroButton, null, byKeys) }
+                    }
                 }
             }
         }
@@ -527,7 +583,12 @@ Item {
                         font.letterSpacing: -0.02 * 2.5 * home.cq
                     }
                 }
-                GlassHit { card: true; cornerRadius: 2.2 * home.cq; onActivated: home.launch(tile.app) }
+                GlassHit {
+                    card: true; cornerRadius: 2.2 * home.cq
+                    onActivated: home.launch(tile.app)
+                    hasMenu: home.pcReady
+                    onMenuRequested: function(byKeys) { home.openTileMenu(tile, tile.app, byKeys) }
+                }
               }
             }
         }

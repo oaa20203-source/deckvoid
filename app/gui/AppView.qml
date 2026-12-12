@@ -607,14 +607,15 @@ import AppModel 1.0; AppModel {}', parent, '')
             var component = Qt.createComponent("QuitSegue.qml")
             var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
             if (segueToStream) {
-                // Store the session and app name if we're going to stream after
-                // successfully quitting the old app.
-                params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex, nextDisplayOverride)
-            }
-            else {
-                params.nextAppName = null
-                params.nextSession = null
+                var name = nextAppName, index = nextAppIndex, display = nextDisplayOverride
+                params.startNextApp = function() {
+                    var session = appModel.createSessionForApp(index, display)
+                    if (!session) return false
+                    stackView.replace(Qt.createComponent("StreamSegue.qml").createObject(stackView, {
+                        "appName": name, "session": session, "isResume": false
+                    }))
+                    return true
+                }
             }
 
             stackView.push(component.createObject(stackView, params))

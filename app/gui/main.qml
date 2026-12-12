@@ -113,6 +113,9 @@ ApplicationWindow {
             else if (parts[0] === "apps" && stackView.currentItem.openFirstHost) {
                 stackView.currentItem.openFirstHost()
             }
+            else if (parts[0] === "menu" && stackView.currentItem.openMenuPreview) {
+                stackView.currentItem.openMenuPreview()
+            }
             else if (parts[0] === "dialog") {
                 devDialog.open()
             }

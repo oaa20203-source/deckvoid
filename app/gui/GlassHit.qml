@@ -16,11 +16,30 @@ MouseArea {
     // The control's corner radius; -1 follows the control's own, or makes a pill
     property real cornerRadius: -1
     signal activated()
+    // Set hasMenu to get menuRequested from a right click, a long press, the Menu key
+    // or a controller's X / Menu button
+    property bool hasMenu: false
+    signal menuRequested(bool byKeys)
 
     anchors.fill: parent
     cursorShape: Qt.PointingHandCursor
     activeFocusOnTab: glassNav
-    onClicked: hit.activated()
+    acceptedButtons: hasMenu ? Qt.LeftButton | Qt.RightButton : Qt.LeftButton
+    onClicked: function(mouse) {
+        if (mouse.button === Qt.RightButton) hit.menuRequested(false)
+        else hit.activated()
+    }
+    onPressAndHold: function(mouse) {
+        if (hit.hasMenu && mouse.button === Qt.LeftButton) hit.menuRequested(false)
+        else mouse.accepted = false
+    }
+    Keys.onPressed: function(event) {
+        // Controller X arrives as F13, Start as Menu
+        if (hit.hasMenu && (event.key === Qt.Key_Menu || event.key === Qt.Key_F13)) {
+            hit.menuRequested(true)
+            event.accepted = true
+        }
+    }
     Keys.onReturnPressed: hit.activated()
     Keys.onEnterPressed: hit.activated()
     Keys.onSpacePressed: hit.activated()
