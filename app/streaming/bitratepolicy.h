@@ -16,7 +16,9 @@
 //   to lose a packet, and cutting for that lowered the bitrate when demand rose.
 // - A standing queue cuts even without loss: every frame of 3 windows in a row
 //   (1.5 s) arrived 25 ms or more later than the uncongested baseline, or 2 windows
-//   in a row 100 ms or more later.
+//   in a row 100 ms or more later. A queue that stays exactly as long after a cut,
+//   with no loss and no slower control link, is not caused by the bitrate (a real
+//   one drains or keeps growing), so it is not cut for again.
 // - A Wi-Fi outage (loss after no video packets at all for 250 ms or more, or one
 //   event spanning a third of a second of video without a standing queue) is not
 //   congestion: a lower bitrate would not prevent the next one. It holds the bitrate
@@ -31,7 +33,8 @@
 //   drops straight to the floor, even during a hold.
 // - A cut is 15%, and remembers 90% of the bitrate that failed (the knee).
 // - The floor is 45 Mbps when the user's bitrate is 45 Mbps or more; below that,
-//   35% of it (at least 8 Mbps).
+//   35% of it (at least 8 Mbps), or the device's own minimum when that is higher
+//   (Steam Deck: 20 Mbps).
 // - For 2 s after a cut, loss is ignored (not even counted toward a repeat): frames
 //   encoded at the old bitrate are still in flight. The losses behind a cut are not
 //   counted toward the next one either. At the floor, nothing more happens.
@@ -91,6 +94,7 @@ public:
         uint32_t lostFrames = 0;        // frames in those gaps
         uint32_t longestLossEvent = 0;  // frames in the largest gap
         int queueDelayMs = 0;           // lowest frame delay above the baseline (0 when unknown)
+        bool delayUnmeasured = false;   // the host held every frame too long to tell: says nothing about the link
         bool outage = false;            // no video packets at all for 250 ms or more
         uint32_t unrecoverableFrames = 0; // frames the network lost beyond repair, decoded or not
         int usedKbps = 0;               // what the received frames carried, as a bitrate (0 when unknown)
@@ -124,6 +128,7 @@ public:
         int cutsSinceReset = 0;         // cuts since the stream last held the ceiling
         uint32_t lossWindows[4] = {};   // loss events in each of the last 4 windows (2 s)
         int ticksSinceRestore = -1;     // in-place: windows since the jump back to the ceiling
+        int queueCutDelayMs = 0;        // how late frames were at the last cut for a standing queue (0: none)
         int kneeRestTicks = 0;          // in-place: windows left resting at the knee
         int failedReturns = 0;          // in-place: returns to the user's bitrate that failed in a row
         int ticksSinceCut = -1;         // windows since the last cut; -1 before the first
@@ -135,7 +140,8 @@ public:
         int cutReasonValue = 0;         // the value that crossed the line (events, ms or frames)
     };
 
-    static State initial(int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0);
+    static State initial(int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0,
+                         int minimumKbps = 0);
     // Returns the bitrate for the next window (the current one when nothing changes)
     static int decide(State& s, const Window& w);
     static int roundKbps(double kbps);

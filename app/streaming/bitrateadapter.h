@@ -1,10 +1,12 @@
 #pragma once
 
 #include "bitratepolicy.h"
+#include "framedelay.h"
 
 #include <QString>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 class NvComputer;
 class QThread;
@@ -40,12 +42,14 @@ public:
 
     // Start for a stream at the user's bitrate (the ceiling) and frame rate. Busy
     // scenes may go up to boostCeilingKbps (0: never above the ceiling). Safe to call once per stream.
-    static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0);
+    // minimumKbps: the device's own minimum (0: none).
+    static void start(NvComputer* computer, int ceilingKbps, int fps, int startKbps = 0, int boostCeilingKbps = 0,
+                      int minimumKbps = 0);
     // Stop before the connection is torn down. Blocks until the worker exits.
     static void stop();
 
 private:
-    static void run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps);
+    static void run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps, int minimumKbps);
 
     static std::atomic<uint32_t> s_Received;
     static std::atomic<uint64_t> s_ReceivedBytes;
@@ -53,9 +57,8 @@ private:
     static std::atomic<uint32_t> s_LostFrames;
     static std::atomic<uint32_t> s_LongestLossEvent;
     static std::atomic<uint64_t> s_LastKeyFrameUs;
-    static std::atomic<int64_t> s_WindowMinDelayUs;
-    static std::atomic<uint32_t> s_WindowMaxHostUs;
-    static std::atomic<bool> s_ResetTiming;
+    static std::mutex s_DelayLock;
+    static FrameDelayMeter s_DelayMeter;
     static std::atomic<bool> s_Stop;
     static QThread* s_Thread;
 };

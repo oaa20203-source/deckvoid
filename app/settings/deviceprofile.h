@@ -9,7 +9,7 @@
 // They apply only to settings the user has never saved; a saved setting wins.
 //
 // - Steam Deck: 1280x800 at 90 fps (the OLED panel), HEVC, ceiling 30 Mbps,
-//   start 18 Mbps. 1280x800 is 0.17 of the Mac's pixel count; 15 to 25 Mbps at
+//   start 20 Mbps, never below 20 Mbps. 1280x800 is 0.17 of the Mac's pixel count; 15 to 25 Mbps at
 //   90 fps gives the same quality.
 // - Mac: ceiling 55 Mbps, start 45 Mbps. Every loss on the Wi-Fi host sat above
 //   50 Mbps; 47.5 to 50 was clean.
@@ -24,6 +24,7 @@ struct DeviceProfile
     int fps = 0;
     int ceilingKbps = 0;
     int startKbps = 0;    // 0: start at the ceiling
+    int minimumKbps = 0;  // the adaptive bitrate never goes below this (0: no device minimum)
 
     static bool isSteamDeck()
     {
@@ -49,7 +50,8 @@ struct DeviceProfile
             p.height = 800;
             p.fps = 90;
             p.ceilingKbps = 30000;
-            p.startKbps = 18000;
+            p.startKbps = 20000;
+            p.minimumKbps = 20000;
         }
 #ifdef Q_OS_DARWIN
         else {

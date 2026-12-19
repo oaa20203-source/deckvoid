@@ -1,6 +1,9 @@
 #include <QtTest>
 
 #include "streaming/bitratepolicy.h"
+#include "streaming/framedelay.h"
+
+#include <functional>
 
 // Windows are half a second; a 120 FPS stream delivers about 60 frames per window.
 class BitratePolicyTest : public QObject
@@ -51,7 +54,174 @@ class BitratePolicyTest : public QObject
         return step(s, win(55, 1, 5));
     }
 
+    struct Frame { double netMs = 5; double heldMs = 2; double stampedLateMs = 0; };
+
+    // A 90 fps stream on a perfect or given network, through the same meter and
+    // baseline the app uses. Returns the bitrate after each half second.
+    static QVector<int> stream(BitratePolicy::State& s, double seconds, std::function<Frame(int)> frame)
+    {
+        FrameDelayMeter meter;
+        DelayBaseline baseline;
+        QVector<int> rates;
+        int n = 0;
+        for (int tick = 0; tick < seconds * 2; tick++) {
+            for (int i = 0; i < 45; i++, n++) {
+                const Frame f = frame(n);
+                const double startUs = 5000000.0 + n * 1000000.0 / 90;
+                meter.frame(uint64_t(startUs + (f.heldMs + f.netMs) * 1000),
+                            uint32_t((startUs + f.stampedLateMs * 1000) * 90 / 1000), uint32_t(f.heldMs * 1000));
+            }
+            const auto sample = meter.take();
+            Window w = win(45);
+            w.queueDelayMs = baseline.add(sample);
+            w.delayUnmeasured = !sample.known && sample.leftOut > 0;
+            rates.append(step(s, w));
+        }
+        return rates;
+    }
+
+    static BitratePolicy::State deck(int minimumKbps = 0)
+    {
+        auto s = BitratePolicy::initial(27500, 90, 0, 0, minimumKbps);
+        s.inPlaceChanges = true;
+        return s;
+    }
+
 private slots:
+    // Steam Deck, 2026-12-18 22:39: two frames the host had held through a freeze
+    // were stamped 422 and 166 ms after their held time began. 27.5 fell to
+    // 9.5 Mbps and stayed there, on a network that was fine.
+    void framesTheHostHeldThroughAFreezeDoNotCut()
+    {
+        for (const auto& late : {QVector<int>{1}, QVector<int>{0, 1}, QVector<int>{1, 0}, QVector<int>{1, 1}}) {
+            auto s = deck();
+            const auto rates = stream(s, 150, [&](int n) {
+                Frame f;
+                if (n == 14 * 90 && late[0]) { f.heldMs = 417; f.stampedLateMs = 422; }
+                if (n == 93 * 90 && late.size() > 1 && late[1]) { f.heldMs = 160; f.stampedLateMs = 166; }
+                return f;
+            });
+            QCOMPARE(*std::min_element(rates.begin(), rates.end()), 27500);
+        }
+    }
+
+    // Every size of mistake, alone or in a burst of 13 (the host moved 13 stamps in 10 s)
+    void noSizeOfStampMistakeCuts()
+    {
+        for (double held = 3; held <= 700; held += 7) {
+            auto s = deck();
+            const auto rates = stream(s, 90, [&](int n) {
+                Frame f;
+                if (n >= 1260 && n < 2160 && n % 70 == 0) { f.heldMs = held; f.stampedLateMs = held; }
+                return f;
+            });
+            QVERIFY2(*std::min_element(rates.begin(), rates.end()) == 27500, qPrintable(QString::number(held)));
+        }
+    }
+
+    void aHostThatIsAlwaysSlowIsStillMeasured()
+    {
+        // A busy GPU: every frame held 30-60 ms. A 60 ms network queue still cuts
+        auto s = deck();
+        const auto rates = stream(s, 40, [](int n) {
+            Frame f;
+            f.heldMs = 30 + n % 31;
+            f.netMs = n >= 20 * 90 ? 65 : 5;
+            return f;
+        });
+        QCOMPARE(rates[39], 27500);
+        QVERIFY(rates.last() < 27500);
+        // And turning slow is not a queue
+        auto t = deck();
+        const auto turned = stream(t, 60, [](int n) {
+            Frame f;
+            f.heldMs = n >= 20 * 90 ? 45 : 2;
+            return f;
+        });
+        QCOMPARE(*std::min_element(turned.begin(), turned.end()), 27500);
+    }
+
+    void aWindowWithNothingMeasuredIsNeutral()
+    {
+        auto s = deck();
+        sustainedLoss(s);
+        clean(s, 4, 45);
+        const int before = s.cleanTicks;
+        Window w = win(45);
+        w.delayUnmeasured = true;
+        step(s, w);
+        QCOMPARE(s.cleanTicks, before);
+    }
+
+    void theBaselineSaysWhereItCameFrom()
+    {
+        DelayBaseline b;
+        FrameDelayMeter::Sample low, high;
+        low.known = high.known = true;
+        low.minDelayUs = 1000;
+        low.minHeldUs = 700;
+        high.minDelayUs = 41000;
+        QCOMPARE(b.add(low), 0);
+        for (int i = 1; i < DelayBaseline::kWindows; i++) {
+            QCOMPARE(b.add(high), 40);
+            QCOMPARE(b.ageWindows(), i);
+            QCOMPARE(b.heldUs(), 700u);
+        }
+        QCOMPARE(b.add(high), 0);           // the low one has aged out
+        QCOMPARE(b.add(FrameDelayMeter::Sample()), 0);
+    }
+
+    void theMeterFollowsTheTimestampWrap()
+    {
+        FrameDelayMeter m;
+        m.frame(1000000, 0xFFFFFF00U, 2000);
+        const auto before = m.take();
+        m.frame(1000000 + 512 * 1000 / 90, 0x100U, 2000);
+        QVERIFY(qAbs(m.take().minDelayUs - before.minDelayUs) <= 12);
+    }
+
+    void aQueueACutDoesNotMoveIsCutForOnce()
+    {
+        auto s = deck();
+        for (int i = 0; i < 100; i++) step(s, win(45, 0, 0, 120 + i % 5));
+        QCOMPARE(s.currentKbps, 23500);
+        // Gone: straight back
+        QCOMPARE(clean(s, 10, 45), 27500);
+    }
+
+    void aQueueThatGrowsOrLosesOrSlowsTheControlLinkCutsAgain()
+    {
+        auto grows = deck();
+        for (int i = 0; i < 40; i++) step(grows, win(45, 0, 0, 120 + i * 5));
+        QCOMPARE(grows.currentKbps, grows.floorKbps);
+        auto loses = deck();
+        for (int i = 0; i < 60; i++) step(loses, win(45, i % 2, i % 2, 120));
+        QCOMPARE(loses.currentKbps, loses.floorKbps);
+        auto slows = deck();
+        for (int i = 0; i < 60; i++) {
+            Window w = win(45, 0, 0, 120);
+            w.linkDelayMs = 30;
+            step(slows, w);
+        }
+        QCOMPARE(slows.currentKbps, slows.floorKbps);
+    }
+
+    void aDeviceMinimumIsNeverCrossed()
+    {
+        auto s = deck(20000);
+        QCOMPARE(s.floorKbps, 20000);
+        for (int i = 0; i < 60; i++) step(s, win(30, 2, 10));
+        QCOMPARE(s.currentKbps, 20000);
+        Window collapse = win(0);
+        collapse.unrecoverableFrames = 45;
+        auto c = deck(20000);
+        QCOMPARE(step(c, collapse), 20000);
+        // A bitrate set below the minimum by hand wins; the Mac's 45 stays
+        QCOMPARE(BitratePolicy::initial(12000, 90, 0, 0, 20000).floorKbps, 12000);
+        QCOMPARE(BitratePolicy::initial(60000, 120, 0, 0, 0).floorKbps, 45000);
+        QCOMPARE(BitratePolicy::initial(60000, 90, 0, 0, 20000).floorKbps, 45000);
+    }
+
     void initialState()
     {
         auto s = fresh();

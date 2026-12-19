@@ -254,6 +254,7 @@ HEADERS += \
     streaming/capturephase.h \
     streaming/streamgaplog.h \
     streaming/bitratepolicy.h \
+    streaming/framedelay.h \
     streaming/video/videothreadpriority.h \
     streaming/video/timinggraph.h \
     streaming/input/dualsensehid.h \

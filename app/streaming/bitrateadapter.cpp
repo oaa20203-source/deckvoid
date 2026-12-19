@@ -26,17 +26,13 @@ std::atomic<uint32_t> BitrateAdapter::s_LossEvents{0};
 std::atomic<uint32_t> BitrateAdapter::s_LostFrames{0};
 std::atomic<uint32_t> BitrateAdapter::s_LongestLossEvent{0};
 std::atomic<uint64_t> BitrateAdapter::s_LastKeyFrameUs{0};
-std::atomic<int64_t> BitrateAdapter::s_WindowMinDelayUs{INT64_MAX};
-std::atomic<uint32_t> BitrateAdapter::s_WindowMaxHostUs{0};
-std::atomic<bool> BitrateAdapter::s_ResetTiming{false};
+std::mutex BitrateAdapter::s_DelayLock;
+FrameDelayMeter BitrateAdapter::s_DelayMeter;
 std::atomic<bool> BitrateAdapter::s_Stop{false};
 QThread* BitrateAdapter::s_Thread = nullptr;
 
 namespace {
 constexpr int kAbsoluteFloorKbps = 8000; // matches BitratePolicy
-// The uncongested one-way delay is the lowest window minimum over this many windows
-// (60 s): long enough that a standing queue does not become the baseline
-constexpr int kDelayBaselineWindows = 120;
 // A window in which no video packet arrived for this long held a Wi-Fi outage
 constexpr uint64_t kOutageGapUs = 250000;
 // A keyframe this soon after a bitrate change means the host sends one with every change
@@ -96,38 +92,13 @@ void BitrateAdapter::noteLossEvent(uint32_t lostFrames)
 
 void BitrateAdapter::noteFrameTiming(uint64_t completeUs, uint32_t rtpTimestamp, uint32_t hostProcessingUs)
 {
-    // Decoder thread only
-    static uint32_t s_LastRtp = 0;
-    static uint64_t s_Wraps = 0;
-    if (s_ResetTiming.exchange(false, std::memory_order_relaxed)) {
-        // A new stream: its RTP clock starts over
-        s_LastRtp = 0;
-        s_Wraps = 0;
-    }
-    if (rtpTimestamp == 0) {
-        return;
-    }
-    if (s_LastRtp != 0 && rtpTimestamp < s_LastRtp && s_LastRtp - rtpTimestamp > 0x80000000U) {
-        s_Wraps++;
-    }
-    s_LastRtp = rtpTimestamp;
-    const int64_t rtpUs = int64_t(((s_Wraps << 32) | rtpTimestamp) * 1000 / 90);
-    // One-way delay plus the (constant) offset between the two clocks. The stamp
-    // is the capture time, so the host's own capture-to-send time is taken out:
-    // a slower encoder under GPU load is not a queue on the link (host item 18).
-    const int64_t delayUs = int64_t(completeUs) - rtpUs - int64_t(hostProcessingUs);
-    uint32_t maxHost = s_WindowMaxHostUs.load(std::memory_order_relaxed);
-    while (hostProcessingUs > maxHost &&
-           !s_WindowMaxHostUs.compare_exchange_weak(maxHost, hostProcessingUs, std::memory_order_relaxed)) {
-    }
-    int64_t current = s_WindowMinDelayUs.load(std::memory_order_relaxed);
-    while (delayUs < current &&
-           !s_WindowMinDelayUs.compare_exchange_weak(current, delayUs, std::memory_order_relaxed)) {
-    }
-
+    // Held for a few instructions, 120 times a second; the adapter takes it twice a second
+    std::lock_guard<std::mutex> lock(s_DelayLock);
+    s_DelayMeter.frame(completeUs, rtpTimestamp, hostProcessingUs);
 }
 
-void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
+void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps,
+                           int minimumKbps)
 {
     stop();
     if (qgetenv("DECKVOID_ADAPTIVE_BITRATE") == "0" || computer == nullptr || ceilingKbps <= kAbsoluteFloorKbps) {
@@ -140,10 +111,13 @@ void BitrateAdapter::start(NvComputer* computer, int ceilingKbps, int fps, int s
     s_LostFrames = 0;
     s_LongestLossEvent = 0;
     s_LastKeyFrameUs = 0;
-    s_WindowMinDelayUs = INT64_MAX;
-    s_ResetTiming = true;
-    s_Thread = QThread::create([computer, ceilingKbps, fps, startKbps, boostCeilingKbps]() {
-        run(computer, ceilingKbps, fps, startKbps, boostCeilingKbps);
+    {
+        // A new stream: its RTP clock starts over
+        std::lock_guard<std::mutex> lock(s_DelayLock);
+        s_DelayMeter = FrameDelayMeter();
+    }
+    s_Thread = QThread::create([computer, ceilingKbps, fps, startKbps, boostCeilingKbps, minimumKbps]() {
+        run(computer, ceilingKbps, fps, startKbps, boostCeilingKbps, minimumKbps);
     });
     s_Thread->setObjectName("BitrateAdapter");
     s_Thread->start(QThread::LowPriority);
@@ -160,9 +134,10 @@ void BitrateAdapter::stop()
     s_Thread = nullptr;
 }
 
-void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
+void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int startKbps, int boostCeilingKbps,
+                         int minimumKbps)
 {
-    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps);
+    BitratePolicy::State state = BitratePolicy::initial(ceilingKbps, fps, startKbps, boostCeilingKbps, minimumKbps);
     const char* link = linkKind(computer->activeAddress.address());
     // Wi-Fi: the boost limit follows the link speed (20% of it: a 300 Mbps,
     // 40 MHz link choked at 63-75 Mbps), or no boost when the speed is unknown;
@@ -212,9 +187,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
     uint32_t abrStatusRetryTick = 0;
 
     NvHTTP http(computer);
-    int64_t windowMins[kDelayBaselineWindows];
-    std::fill(std::begin(windowMins), std::end(windowMins), INT64_MAX);
-    int windowIndex = 0;
+    DelayBaseline baseline;
     int retryBackoffTicks = 0;      // windows to wait after a failed request
     int retryWaitTicks = 0;
     uint64_t changeRequestedUs = 0; // the last change, until checked for a keyframe
@@ -291,13 +264,13 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
         window.longestLossEvent = s_LongestLossEvent.exchange(0);
 
         // How far this window's best-case delay sits above the uncongested baseline
-        const int64_t windowMin = s_WindowMinDelayUs.exchange(INT64_MAX);
-        const uint32_t windowMaxHostUs = s_WindowMaxHostUs.exchange(0);
-        windowMins[windowIndex] = windowMin;
-        windowIndex = (windowIndex + 1) % kDelayBaselineWindows;
-        const int64_t baseline = *std::min_element(std::begin(windowMins), std::end(windowMins));
-        window.queueDelayMs = (windowMin != INT64_MAX && baseline != INT64_MAX) ?
-                                  int(std::min<int64_t>((windowMin - baseline) / 1000, 60000)) : 0;
+        FrameDelayMeter::Sample delay;
+        {
+            std::lock_guard<std::mutex> lock(s_DelayLock);
+            delay = s_DelayMeter.take();
+        }
+        window.queueDelayMs = baseline.add(delay);
+        window.delayUnmeasured = !delay.known && delay.leftOut > 0;
         // No video packets at all for this long is an outage; waiting for a
         // recovery frame still receives (dropped) packets, so it is not one
         window.outage = LiGetAndResetLongestVideoPacketGapUs() >= kOutageGapUs;
@@ -463,7 +436,7 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                         "network delay +%d ms%s, host processing up to %.1f ms, %u frames using %d kbps, knee %d kbps, %s)",
                         previous, applied, applied != next ? " (host clamped the request)" : "",
                         window.lossEvents, window.lostFrames, window.longestLossEvent, window.queueDelayMs, window.linkDelayMs,
-                        window.outage ? ", outage" : "", windowMaxHostUs / 1000.0, window.received, window.usedKbps, state.capKbps,
+                        window.outage ? ", outage" : "", delay.maxHeldUs / 1000.0, window.received, window.usedKbps, state.capKbps,
                         state.inPlaceChanges ? "in-place host" : "keyframe host");
             if (applied > previous && applied > state.ceilingKbps) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -474,6 +447,13 @@ void BitrateAdapter::run(NvComputer* computer, int ceilingKbps, int fps, int sta
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Adaptive bitrate: step down triggered by %s: %d",
                             state.cutReason, state.cutReasonValue);
+                // Delays carry the constant offset between the two clocks: only their difference means anything
+                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                            "Adaptive bitrate: frame delay %.1f ms (host held it %.1f ms), baseline %.1f ms set %.1f s ago "
+                            "(host held it %.1f ms), %u frames left out (host held them too long)%s",
+                            delay.minDelayUs / 1000.0, delay.minHeldUs / 1000.0, baseline.delayUs() / 1000.0,
+                            baseline.ageWindows() * BitratePolicy::kTickMs / 1000.0, baseline.heldUs() / 1000.0,
+                            delay.leftOut, delay.known ? "" : ", no frame measured");
             }
         }
         else if (status == 400) {

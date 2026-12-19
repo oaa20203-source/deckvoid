@@ -1,6 +1,7 @@
 #include "bitratepolicy.h"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace {
 // Ignore windows with too few frames to judge (a still screen sends few frames)
@@ -21,6 +22,8 @@ constexpr int kQueueDelaySevereMs = 100;
 constexpr int kQueueDelaySevereTicks = 2;
 // A clean window's delay stays within this much of the baseline
 constexpr int kQueueDelayCleanMs = 20;
+// After a cut, a queue within this much of its old length did not react to it
+constexpr int kQueueUnmovedMs = 10;
 constexpr double kBackoffFactor = 0.85;
 // The knee: 90% of the bitrate that failed
 constexpr double kCapFactor = 0.9;
@@ -115,7 +118,7 @@ int BitratePolicy::roundKbps(double kbps)
     return (int)(kbps / 500.0 + 0.5) * 500;
 }
 
-BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startKbps, int boostCeilingKbps)
+BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startKbps, int boostCeilingKbps, int minimumKbps)
 {
     State s;
     s.ceilingKbps = ceilingKbps;
@@ -125,6 +128,7 @@ BitratePolicy::State BitratePolicy::initial(int ceilingKbps, int fps, int startK
     s.capKbps = ceilingKbps;
     s.floorKbps = ceilingKbps >= kComfortFloorKbps ? kComfortFloorKbps :
                   std::min(ceilingKbps, std::max(kAbsoluteFloorKbps, roundKbps(ceilingKbps * kFloorShare)));
+    s.floorKbps = std::max(s.floorKbps, std::min(ceilingKbps, minimumKbps));
     s.expectedFramesPerWindow = std::max(0, fps) * kTickMs / 1000;
     s.capLiftWaitTicks = kSlowKneeProbeTicks;
     s.rampWaitTicks = kSlowCleanTicks;
@@ -211,6 +215,7 @@ int BitratePolicy::decide(State& s, const Window& in)
         s.cutReason = "nearly every frame lost beyond repair (frames)";
         s.cutReasonValue = (int)w.unrecoverableFrames;
         s.capKbps = std::max(s.floorKbps, roundKbps(std::min(s.currentKbps, s.ceilingKbps) * kCapFactor));
+        s.queueCutDelayMs = 0;
         s.holdTicks = kHoldTicks;
         s.ticksSinceCut = 0;
         noteCutAfterReturn(s);
@@ -279,8 +284,17 @@ int BitratePolicy::decide(State& s, const Window& in)
     const bool delayed = w.received > 0 && !holding;
     s.queueingTicks = (delayed && w.queueDelayMs >= kQueueDelayTrendMs) ? s.queueingTicks + 1 : 0;
     s.severeQueueingTicks = (delayed && w.queueDelayMs >= kQueueDelaySevereMs) ? s.severeQueueingTicks + 1 : 0;
-    const bool queueing = s.queueingTicks >= kQueueDelayTrendTicks ||
-                          s.severeQueueingTicks >= kQueueDelaySevereTicks;
+    // The last cut for a queue left it as long as it was, and nothing else is
+    // wrong: the bitrate is not what delays these frames (a path change, or a
+    // baseline that is off), so cutting again would only cost picture quality.
+    if (w.received > 0 && !w.delayUnmeasured && w.queueDelayMs < kQueueDelayCleanMs) {
+        s.queueCutDelayMs = 0;
+    }
+    const bool unmoved = s.queueCutDelayMs > 0 && w.lossEvents == 0 && w.unrecoverableFrames == 0 &&
+                         w.linkDelayMs < kLinkDelaySettledMs &&
+                         std::abs(w.queueDelayMs - s.queueCutDelayMs) <= kQueueUnmovedMs;
+    const bool queueing = !unmoved && (s.queueingTicks >= kQueueDelayTrendTicks ||
+                                       s.severeQueueingTicks >= kQueueDelaySevereTicks);
 
     // Sustained loss over the last 2 s. Loss during the hold is ignored entirely:
     // frames encoded at the old bitrate are still in flight.
@@ -337,6 +351,7 @@ int BitratePolicy::decide(State& s, const Window& in)
             s.cutReasonValue = w.queueDelayMs;
         }
         s.capKbps = std::max(s.floorKbps, roundKbps(s.currentKbps * kCapFactor));
+        s.queueCutDelayMs = repeatedLoss ? 0 : w.queueDelayMs;
         s.holdTicks = kHoldTicks;
         s.ticksSinceCut = 0;
         // The losses behind this cut are spent: the next one starts a new count
@@ -386,6 +401,9 @@ int BitratePolicy::decide(State& s, const Window& in)
     if (stalled || spike) {
         // The host's socket is backing up, or the round trip spiked: no step up
         s.cleanTicks = 0;
+    }
+    else if (w.delayUnmeasured) {
+        // Neither clean nor unclean
     }
     else if (w.queueDelayMs < kQueueDelayCleanMs) {
         // Only a window that carried most of the expected frames says anything about the link
